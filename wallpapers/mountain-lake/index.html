@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mountain lake wallpaper</title>
+<meta name="description" content="A pixel art live wallpaper of snowy granite peaks above a mountain lake, with golden hills, shrubs and a boardwalk. It follows the local clock, date, and real sunset times. The weather changes by itself through the day, or can be fixed to clear, cloudy, rain, thunderstorm, snow, fog or wind. A play bar runs or scrubs the whole 24 hours. Also: day and night cycle, animated desktop background, Lively Wallpaper.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a1030;color:#fff;font:15px/1.3 system-ui,"Segoe UI",sans-serif}
+#c{position:fixed;left:0;top:0;image-rendering:pixelated;display:block}
+#bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:min(860px,calc(100% - 24px));display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px;background:#0d1230e6;border:2px solid #ffffff2e}
+#bar[hidden]{display:none}
+#bar button,#bar select{height:44px;border:2px solid #ffffff40;background:#1d2654;color:#fff;font:600 16px system-ui,"Segoe UI",sans-serif;padding:0 14px;border-radius:0;cursor:pointer}
+#bar button:hover,#bar select:hover{background:#2c3877}
+#bar :focus-visible{outline:3px solid #ffd27a;outline-offset:2px}
+#play{min-width:92px;background:#ffd27a!important;color:#1a1433!important;border-color:#ffd27a!important}
+#live[aria-pressed=true]{background:#fff;color:#1a1433}
+#clock{min-width:104px;font-variant-numeric:tabular-nums}
+#clock b{display:block;font-size:20px;line-height:1.1}
+#clock span{font-size:13px;color:#ccd3f5}
+#seek{flex:1 1 220px;min-width:0;height:44px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+#seek::-webkit-slider-runnable-track{height:18px;background:var(--day);border:2px solid #ffffff55}
+#seek::-moz-range-track{height:14px;background:var(--day);border:2px solid #ffffff55}
+#seek::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:30px;margin-top:-8px;background:#fff;border:2px solid #1a1433;border-radius:0}
+#seek::-moz-range-thumb{width:8px;height:28px;background:#fff;border:2px solid #1a1433;border-radius:0}
+#sun{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;font-size:14px;color:#ccd3f5;font-variant-numeric:tabular-nums}
+#bar #show,#bar #wxsel{height:36px;font-size:14px;padding:0 8px}
+#bar #wxsel{margin-left:auto}
+#sun>span{flex:1 1 300px}
+#bar #where{background:none;border:0;padding:0;font-size:14px;text-decoration:underline;height:32px}
+#loc{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+#loc[hidden]{display:none}
+#loc label{font-size:13px;color:#ccd3f5;flex:1 1 120px}
+#loc input{display:block;width:100%;height:44px;margin-top:3px;border:2px solid #ffffff40;background:#080c24;color:#fff;font:16px system-ui,"Segoe UI",sans-serif;padding:0 10px;border-radius:0}
+@media(max-width:640px){#seek{order:-1;flex-basis:100%}#clock{flex:1}}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Pixel art mountain lake that changes with the time of day and the weather"></canvas>
+<div id="bar" role="group" aria-label="Day playback">
+  <button id="play" type="button">Play</button>
+  <div id="clock"><b id="hh">00:00</b><span id="phase">Night</span></div>
+  <input id="seek" type="range" min="0" max="1439" step="1" value="0" aria-label="Time of day">
+  <select id="len" aria-label="Playback length of one day">
+    <option value="30">Day in 30 s</option>
+    <option value="60" selected>Day in 1 min</option>
+    <option value="180">Day in 3 min</option>
+  </select>
+  <button id="live" type="button" aria-pressed="true" title="Follow the system clock">Live</button>
+  <div id="sun"><span><span id="sunText"></span><br><span id="wxText" aria-live="polite"></span></span><select id="wxsel" aria-label="Weather"></select><select id="show" aria-label="Preview a surprise"><option value="">Preview a surprise</option></select><button id="where" type="button" aria-expanded="false" aria-controls="loc">Change location</button></div>
+  <form id="loc" hidden>
+    <label>Latitude <input id="lat" type="number" min="-90" max="90" step="any" placeholder="51.5" required></label>
+    <label>Longitude <input id="lon" type="number" min="-180" max="180" step="any" placeholder="-0.1" required></label>
+    <button type="submit">Use this</button><button id="auto" type="button">Use time zone</button>
+  </form>
+</div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------
+   Mountain lake. The view looks SOUTH: the sun rises past the left end
+   of the range and sets past the right. Everything is drawn into one
+   tiny pixel buffer (about 320x180) that the browser scales up.
+   ------------------------------------------------------------------ */
+const CFG = { sunrise: 6, sunset: 18, lat: null, lon: null, fpsLive: 12, fpsPlay: 24 };
+
+/* ---------- small helpers ---------- */
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => { v = clamp((v - a) / (b - a)); return v * v * (3 - 2 * v); };
+const hex = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+const mix3 = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+const pack = c => (255 << 24 | clamp(c[2], 0, 255) << 16 | clamp(c[1], 0, 255) << 8 | clamp(c[0], 0, 255)) >>> 0;
+const hash = (x, y) => { let n = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) | 0; n = Math.imul(n ^ n >>> 13, 1274126177); return ((n ^ n >>> 16) >>> 0) / 4294967296; };
+function noise(x, y, py = 1e9) {               // value noise, repeats every py rows
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(0, 1, x - xi), v = smooth(0, 1, y - yi);
+  const a = yi % py, b = (yi + 1) % py;
+  return mix(mix(hash(xi, a), hash(xi + 1, a), u), mix(hash(xi, b), hash(xi + 1, b), u), v);
+}
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + .5) / 16);
+const dith = (x, y) => BAYER[(y & 3) << 2 | x & 3];
+
+/* ---------- the day, as colour keyframes ----------
+   hour, 4 sky stops (zenith to horizon), lake tint, light on the
+   land, lit cloud, shaded cloud, high-cloud cover, star strength */
+const K = [
+  [0,    '#040714','#091230','#122350','#1f3a66', '#0c1c38', [.24,.30,.48], '#2c3c66','#141e40', .15, 1],
+  [4.5,  '#060a1f','#0e1840','#1d3160','#37507e', '#14284a', [.28,.34,.52], '#3b4c7c','#1b2650', .3, .95],
+  [5.3,  '#14285c','#3c5590','#9a7fa8','#f0a08a', '#4a5a84', [.44,.43,.58], '#f2938c','#51508a', .8, .4],
+  [6,    '#2a5a9e','#7a9ccc','#f4b6a6','#ffd08a', '#8a9ab0', [.80,.68,.64], '#ffc09a','#a086b0', .95, .02],
+  [6.7,  '#3c82c4','#8cbce0','#ffd8bc','#ffeab4', '#8ab0bc', [.98,.85,.72], '#fff0d6','#d4acb4', .8, 0],
+  [8,    '#2f86d2','#68b2ea','#b0dcf2','#e2f0ec', '#5a9cc0', [1,.95,.86], '#ffffff','#c4d8ea', .55, 0],
+  [13,   '#2176cc','#4fa2e6','#98d0f2','#d2ebf4', '#4a94c2', [1,1,1], '#ffffff','#bcd6ee', .48, 0],
+  [15.8, '#2e78c2','#72aede','#bcdae4','#f8e4ba', '#6a9cb4', [1,.93,.80], '#fff8e8','#c2ccdc', .6, 0],
+  [17,   '#3464a8','#8c9ac4','#f8b890','#ffd272', '#98929c', [1,.77,.54], '#ffdf9c','#bc7c8c', .92, 0],
+  [17.7, '#2c3f88','#7c5a9c','#f47a5c','#ffb640', '#a46a66', [.78,.52,.48], '#ffa850','#84487c', 1, .02],
+  [18.1, '#212f70','#5c448c','#e25a66','#ff8c34', '#7c4c62', [.58,.40,.48], '#ff7a4c','#5a3470', 1, .08],
+  [18.7, '#101a4a','#30306c','#8c4a7c','#e87050', '#443a60', [.38,.32,.48], '#cc5a70','#30285a', .8, .4],
+  [19.5, '#070c28','#141c48','#2c3668','#565080', '#1c2a50', [.27,.31,.49], '#46406e','#1a1e4a', .35, .9],
+  [20.4, '#040714','#091230','#122350','#1f3a66', '#0c1c38', [.24,.30,.48], '#2c3c66','#141e40', .15, 1],
+  [24,   '#040714','#091230','#122350','#1f3a66', '#0c1c38', [.24,.30,.48], '#2c3c66','#141e40', .15, 1]
+].map(k => k.map(v => typeof v === 'string' ? hex(v) : v));
+function keys(h) {
+  let i = 0; while (i < K.length - 2 && h >= K[i + 1][0]) i++;
+  const a = K[i], b = K[i + 1], t = clamp((h - a[0]) / (b[0] - a[0]));
+  return a.map((v, j) => Array.isArray(v) ? mix3(v, b[j], t) : mix(v, b[j], t));
+}
+// Fit the real day onto the keyframes, where sunrise is 6 and sunset is 18.
+// The 90 minutes either side of each run at true speed; only the middle of
+// the day and of the night stretch, so dusk lasts the same in any season.
+function solar(h) {
+  const { sunrise: r, sunset: s } = CFG, day = (s - r + 24) % 24, x = (h - r + 24) % 24;
+  const fit = (v, len) => len < 3.6 ? v / len * 12 : v < 1.5 ? v : v > len - 1.5 ? 12 - (len - v) : 1.5 + (v - 1.5) / (len - 3) * 9;
+  return x <= day ? 6 + fit(x, day) : (18 + fit(x - day, 24 - day)) % 24;
+}
+
+/* ---------- real sunrise and sunset, worked out offline ----------
+   Position: typed coordinates, or else the main city of the computer's
+   time zone (IANA table: name, latitude, longitude).               */
+const ZONES = "Africa/Abidjan,5.3,-4 Africa/Accra,5.5,-0.2 Africa/Addis_Ababa,9,38.7 Africa/Algiers,36.8,3 Africa/Asmara,15.3,38.9 Africa/Asmera,15.3,38.9 Africa/Bamako,12.7,-8 Africa/Bangui,4.4,18.6 Africa/Banjul,13.5,-16.6 Africa/Bissau,11.8,-15.6 Africa/Blantyre,-15.8,35 Africa/Brazzaville,-4.3,15.3 Africa/Bujumbura,-3.4,29.4 Africa/Cairo,30.1,31.2 Africa/Casablanca,33.6,-7.6 Africa/Ceuta,35.9,-5.3 Africa/Conakry,9.5,-13.7 Africa/Dakar,14.7,-17.4 Africa/Dar_es_Salaam,-6.8,39.3 Africa/Djibouti,11.6,43.1 Africa/Douala,4,9.7 Africa/El_Aaiun,27.1,-13.2 Africa/Freetown,8.5,-13.2 Africa/Gaborone,-24.6,25.9 Africa/Harare,-17.8,31.1 Africa/Johannesburg,-26.2,28 Africa/Juba,4.8,31.6 Africa/Kampala,0.3,32.4 Africa/Khartoum,15.6,32.5 Africa/Kigali,-1.9,30.1 Africa/Kinshasa,-4.3,15.3 Africa/Lagos,6.5,3.4 Africa/Libreville,0.4,9.4 Africa/Lome,6.1,1.2 Africa/Luanda,-8.8,13.2 Africa/Lubumbashi,-11.7,27.5 Africa/Lusaka,-15.4,28.3 Africa/Malabo,3.8,8.8 Africa/Maputo,-26,32.6 Africa/Maseru,-29.5,27.5 Africa/Mbabane,-26.3,31.1 Africa/Mogadishu,2.1,45.4 Africa/Monrovia,6.3,-10.8 Africa/Nairobi,-1.3,36.8 Africa/Ndjamena,12.1,15.1 Africa/Niamey,13.5,2.1 Africa/Nouakchott,18.1,-15.9 Africa/Ouagadougou,12.4,-1.5 Africa/Porto-Novo,6.5,2.6 Africa/Sao_Tome,0.3,6.7 Africa/Timbuktu,12.7,-8 Africa/Tripoli,32.9,13.2 Africa/Tunis,36.8,10.2 Africa/Windhoek,-22.6,17.1 America/Adak,51.9,-176.7 America/Anchorage,61.2,-149.9 America/Anguilla,18.2,-63.1 America/Antigua,17.1,-61.8 America/Araguaina,-7.2,-48.2 America/Argentina/Buenos_Aires,-34.6,-58.5 America/Argentina/Catamarca,-28.5,-65.8 America/Argentina/ComodRivadavia,-28.5,-65.8 America/Argentina/Cordoba,-31.4,-64.2 America/Argentina/Jujuy,-24.2,-65.3 America/Argentina/La_Rioja,-29.4,-66.8 America/Argentina/Mendoza,-32.9,-68.8 America/Argentina/Rio_Gallegos,-51.6,-69.2 America/Argentina/Salta,-24.8,-65.4 America/Argentina/San_Juan,-31.5,-68.5 America/Argentina/San_Luis,-33.3,-66.3 America/Argentina/Tucuman,-26.8,-65.2 America/Argentina/Ushuaia,-54.8,-68.3 America/Aruba,12.5,-70 America/Asuncion,-25.3,-57.7 America/Atikokan,48.8,-91.6 America/Atka,51.9,-176.7 America/Bahia,-13,-38.5 America/Bahia_Banderas,20.8,-105.2 America/Barbados,13.1,-59.6 America/Belem,-1.4,-48.5 America/Belize,17.5,-88.2 America/Blanc-Sablon,51.4,-57.1 America/Boa_Vista,2.8,-60.7 America/Bogota,4.6,-74.1 America/Boise,43.6,-116.2 America/Buenos_Aires,-34.6,-58.5 America/Cambridge_Bay,69.1,-105 America/Campo_Grande,-20.4,-54.6 America/Cancun,21.1,-86.8 America/Caracas,10.5,-66.9 America/Catamarca,-28.5,-65.8 America/Cayenne,4.9,-52.3 America/Cayman,19.3,-81.4 America/Chicago,41.9,-87.7 America/Chihuahua,28.6,-106.1 America/Ciudad_Juarez,31.7,-106.5 America/Coral_Harbour,48.8,-91.6 America/Cordoba,-31.4,-64.2 America/Costa_Rica,9.9,-84.1 America/Coyhaique,-45.6,-72.1 America/Creston,49.1,-116.5 America/Cuiaba,-15.6,-56.1 America/Curacao,12.2,-69 America/Danmarkshavn,76.8,-18.7 America/Dawson,64.1,-139.4 America/Dawson_Creek,55.8,-120.2 America/Denver,39.7,-105 America/Detroit,42.3,-83 America/Dominica,15.3,-61.4 America/Edmonton,53.5,-113.5 America/Eirunepe,-6.7,-69.9 America/El_Salvador,13.7,-89.2 America/Ensenada,32.5,-117 America/Fort_Nelson,58.8,-122.7 America/Fort_Wayne,39.8,-86.2 America/Fortaleza,-3.7,-38.5 America/Glace_Bay,46.2,-60 America/Godthab,64.2,-51.7 America/Goose_Bay,53.3,-60.4 America/Grand_Turk,21.5,-71.1 America/Grenada,12.1,-61.8 America/Guadeloupe,16.2,-61.5 America/Guatemala,14.6,-90.5 America/Guayaquil,-2.2,-79.8 America/Guyana,6.8,-58.2 America/Halifax,44.6,-63.6 America/Havana,23.1,-82.4 America/Hermosillo,29.1,-111 America/Indiana/Indianapolis,39.8,-86.2 America/Indiana/Knox,41.3,-86.6 America/Indiana/Marengo,38.4,-86.3 America/Indiana/Petersburg,38.5,-87.3 America/Indiana/Tell_City,38,-86.8 America/Indiana/Vevay,38.7,-85.1 America/Indiana/Vincennes,38.7,-87.5 America/Indiana/Winamac,41,-86.6 America/Indianapolis,39.8,-86.2 America/Inuvik,68.3,-133.7 America/Iqaluit,63.7,-68.5 America/Jamaica,18,-76.8 America/Jujuy,-24.2,-65.3 America/Juneau,58.3,-134.4 America/Kentucky/Louisville,38.2,-85.8 America/Kentucky/Monticello,36.8,-84.8 America/Knox_IN,41.3,-86.6 America/Kralendijk,12.2,-68.3 America/La_Paz,-16.5,-68.2 America/Lima,-12.1,-77 America/Los_Angeles,34,-118.2 America/Louisville,38.2,-85.8 America/Lower_Princes,18.1,-63 America/Maceio,-9.7,-35.7 America/Managua,12.2,-86.3 America/Manaus,-3.1,-60 America/Marigot,18.1,-63.1 America/Martinique,14.6,-61.1 America/Matamoros,25.8,-97.5 America/Mazatlan,23.2,-106.4 America/Mendoza,-32.9,-68.8 America/Menominee,45.1,-87.6 America/Merida,21,-89.6 America/Metlakatla,55.1,-131.6 America/Mexico_City,19.4,-99.2 America/Miquelon,47,-56.3 America/Moncton,46.1,-64.8 America/Monterrey,25.7,-100.3 America/Montevideo,-34.9,-56.2 America/Montreal,43.6,-79.4 America/Montserrat,16.7,-62.2 America/Nassau,25.1,-77.3 America/New_York,40.7,-74 America/Nipigon,43.6,-79.4 America/Nome,64.5,-165.4 America/Noronha,-3.9,-32.4 America/North_Dakota/Beulah,47.2,-101.8 America/North_Dakota/Center,47.1,-101.3 America/North_Dakota/New_Salem,46.8,-101.4 America/Nuuk,64.2,-51.7 America/Ojinaga,29.6,-104.4 America/Panama,9,-79.5 America/Pangnirtung,63.7,-68.5 America/Paramaribo,5.8,-55.2 America/Phoenix,33.4,-112.1 America/Port-au-Prince,18.5,-72.3 America/Port_of_Spain,10.7,-61.5 America/Porto_Acre,-10,-67.8 America/Porto_Velho,-8.8,-63.9 America/Puerto_Rico,18.5,-66.1 America/Punta_Arenas,-53.1,-70.9 America/Rainy_River,49.9,-97.2 America/Rankin_Inlet,62.8,-92.1 America/Recife,-8.1,-34.9 America/Regina,50.4,-104.7 America/Resolute,74.7,-94.8 America/Rio_Branco,-10,-67.8 America/Rosario,-31.4,-64.2 America/Santa_Isabel,32.5,-117 America/Santarem,-2.4,-54.9 America/Santiago,-33.5,-70.7 America/Santo_Domingo,18.5,-69.9 America/Sao_Paulo,-23.5,-46.6 America/Scoresbysund,70.5,-22 America/Shiprock,39.7,-105 America/Sitka,57.2,-135.3 America/St_Barthelemy,17.9,-62.9 America/St_Johns,47.6,-52.7 America/St_Kitts,17.3,-62.7 America/St_Lucia,14,-61 America/St_Thomas,18.4,-64.9 America/St_Vincent,13.2,-61.2 America/Swift_Current,50.3,-107.8 America/Tegucigalpa,14.1,-87.2 America/Thule,76.6,-68.8 America/Thunder_Bay,43.6,-79.4 America/Tijuana,32.5,-117 America/Toronto,43.6,-79.4 America/Tortola,18.4,-64.6 America/Vancouver,49.3,-123.1 America/Virgin,18.4,-64.9 America/Whitehorse,60.7,-135.1 America/Winnipeg,49.9,-97.2 America/Yakutat,59.5,-139.7 America/Yellowknife,53.5,-113.5 Antarctica/Casey,-66.3,110.5 Antarctica/Davis,-68.6,78 Antarctica/DumontDUrville,-66.7,140 Antarctica/Macquarie,-54.5,158.9 Antarctica/Mawson,-67.6,62.9 Antarctica/McMurdo,-77.8,166.6 Antarctica/Palmer,-64.8,-64.1 Antarctica/Rothera,-67.6,-68.1 Antarctica/South_Pole,-77.8,166.6 Antarctica/Syowa,-69,39.6 Antarctica/Troll,-72,2.5 Antarctica/Vostok,-78.4,106.9 Arctic/Longyearbyen,78,16 Asia/Aden,12.8,45.2 Asia/Almaty,43.2,77 Asia/Amman,31.9,35.9 Asia/Anadyr,64.8,177.5 Asia/Aqtau,44.5,50.3 Asia/Aqtobe,50.3,57.2 Asia/Ashgabat,38,58.4 Asia/Ashkhabad,38,58.4 Asia/Atyrau,47.1,51.9 Asia/Baghdad,33.4,44.4 Asia/Bahrain,26.4,50.6 Asia/Baku,40.4,49.9 Asia/Bangkok,13.8,100.5 Asia/Barnaul,53.4,83.8 Asia/Beirut,33.9,35.5 Asia/Bishkek,42.9,74.6 Asia/Brunei,4.9,114.9 Asia/Calcutta,22.5,88.4 Asia/Chita,52,113.5 Asia/Choibalsan,47.9,106.9 Asia/Chongqing,31.2,121.5 Asia/Chungking,31.2,121.5 Asia/Colombo,6.9,79.8 Asia/Dacca,23.7,90.4 Asia/Damascus,33.5,36.3 Asia/Dhaka,23.7,90.4 Asia/Dili,-8.6,125.6 Asia/Dubai,25.3,55.3 Asia/Dushanbe,38.6,68.8 Asia/Famagusta,35.1,34 Asia/Gaza,31.5,34.5 Asia/Harbin,31.2,121.5 Asia/Hebron,31.5,35.1 Asia/Ho_Chi_Minh,10.8,106.7 Asia/Hong_Kong,22.3,114.2 Asia/Hovd,48,91.7 Asia/Irkutsk,52.3,104.3 Asia/Istanbul,41,29 Asia/Jakarta,-6.2,106.8 Asia/Jayapura,-2.5,140.7 Asia/Jerusalem,31.8,35.2 Asia/Kabul,34.5,69.2 Asia/Kamchatka,53,158.7 Asia/Karachi,24.9,67 Asia/Kashgar,43.8,87.6 Asia/Kathmandu,27.7,85.3 Asia/Katmandu,27.7,85.3 Asia/Khandyga,62.6,135.6 Asia/Kolkata,22.5,88.4 Asia/Krasnoyarsk,56,92.8 Asia/Kuala_Lumpur,3.2,101.7 Asia/Kuching,1.6,110.3 Asia/Kuwait,29.3,48 Asia/Macao,22.2,113.5 Asia/Macau,22.2,113.5 Asia/Magadan,59.6,150.8 Asia/Makassar,-5.1,119.4 Asia/Manila,14.6,121 Asia/Muscat,23.6,58.6 Asia/Nicosia,35.2,33.4 Asia/Novokuznetsk,53.8,87.1 Asia/Novosibirsk,55,82.9 Asia/Omsk,55,73.4 Asia/Oral,51.2,51.4 Asia/Phnom_Penh,11.6,104.9 Asia/Pontianak,-0,109.3 Asia/Pyongyang,39,125.8 Asia/Qatar,25.3,51.5 Asia/Qostanay,53.2,63.6 Asia/Qyzylorda,44.8,65.5 Asia/Rangoon,16.8,96.2 Asia/Riyadh,24.6,46.7 Asia/Saigon,10.8,106.7 Asia/Sakhalin,47,142.7 Asia/Samarkand,39.7,66.8 Asia/Seoul,37.5,127 Asia/Shanghai,31.2,121.5 Asia/Singapore,1.3,103.8 Asia/Srednekolymsk,67.5,153.7 Asia/Taipei,25.1,121.5 Asia/Tashkent,41.3,69.3 Asia/Tbilisi,41.7,44.8 Asia/Tehran,35.7,51.4 Asia/Tel_Aviv,31.8,35.2 Asia/Thimbu,27.5,89.7 Asia/Thimphu,27.5,89.7 Asia/Tokyo,35.6,139.7 Asia/Tomsk,56.5,85 Asia/Ujung_Pandang,-5.1,119.4 Asia/Ulaanbaatar,47.9,106.9 Asia/Ulan_Bator,47.9,106.9 Asia/Urumqi,43.8,87.6 Asia/Ust-Nera,64.5,143.2 Asia/Vientiane,18,102.6 Asia/Vladivostok,43.2,131.9 Asia/Yakutsk,62,129.7 Asia/Yangon,16.8,96.2 Asia/Yekaterinburg,56.9,60.6 Asia/Yerevan,40.2,44.5 Atlantic/Azores,37.7,-25.7 Atlantic/Bermuda,32.3,-64.8 Atlantic/Canary,28.1,-15.4 Atlantic/Cape_Verde,14.9,-23.5 Atlantic/Faeroe,62,-6.8 Atlantic/Faroe,62,-6.8 Atlantic/Jan_Mayen,59.9,10.8 Atlantic/Madeira,32.6,-16.9 Atlantic/Reykjavik,64.2,-21.9 Atlantic/South_Georgia,-54.3,-36.5 Atlantic/St_Helena,-15.9,-5.7 Atlantic/Stanley,-51.7,-57.9 Australia/ACT,-33.9,151.2 Australia/Adelaide,-34.9,138.6 Australia/Brisbane,-27.5,153 Australia/Broken_Hill,-31.9,141.4 Australia/Canberra,-33.9,151.2 Australia/Currie,-42.9,147.3 Australia/Darwin,-12.5,130.8 Australia/Eucla,-31.7,128.9 Australia/Hobart,-42.9,147.3 Australia/LHI,-31.6,159.1 Australia/Lindeman,-20.3,149 Australia/Lord_Howe,-31.6,159.1 Australia/Melbourne,-37.8,145 Australia/NSW,-33.9,151.2 Australia/North,-12.5,130.8 Australia/Perth,-31.9,115.8 Australia/Queensland,-27.5,153 Australia/South,-34.9,138.6 Australia/Sydney,-33.9,151.2 Australia/Tasmania,-42.9,147.3 Australia/Victoria,-37.8,145 Australia/West,-31.9,115.8 Australia/Yancowinna,-31.9,141.4 Brazil/Acre,-10,-67.8 Brazil/DeNoronha,-3.9,-32.4 Brazil/East,-23.5,-46.6 Brazil/West,-3.1,-60 Canada/Atlantic,44.6,-63.6 Canada/Central,49.9,-97.2 Canada/Eastern,43.6,-79.4 Canada/Mountain,53.5,-113.5 Canada/Newfoundland,47.6,-52.7 Canada/Pacific,49.3,-123.1 Canada/Saskatchewan,50.4,-104.7 Canada/Yukon,60.7,-135.1 Chile/Continental,-33.5,-70.7 Chile/EasterIsland,-27.1,-109.4 Europe/Amsterdam,52.4,4.9 Europe/Andorra,42.5,1.5 Europe/Astrakhan,46.4,48 Europe/Athens,38,23.7 Europe/Belfast,51.5,-0.1 Europe/Belgrade,44.8,20.5 Europe/Berlin,52.5,13.4 Europe/Bratislava,48.1,17.1 Europe/Brussels,50.8,4.3 Europe/Bucharest,44.4,26.1 Europe/Budapest,47.5,19.1 Europe/Busingen,47.7,8.7 Europe/Chisinau,47,28.8 Europe/Copenhagen,55.7,12.6 Europe/Dublin,53.3,-6.2 Europe/Gibraltar,36.1,-5.3 Europe/Guernsey,49.5,-2.5 Europe/Helsinki,60.2,25 Europe/Isle_of_Man,54.1,-4.5 Europe/Istanbul,41,29 Europe/Jersey,49.2,-2.1 Europe/Kaliningrad,54.7,20.5 Europe/Kiev,50.4,30.5 Europe/Kirov,58.6,49.6 Europe/Kyiv,50.4,30.5 Europe/Lisbon,38.7,-9.1 Europe/Ljubljana,46,14.5 Europe/London,51.5,-0.1 Europe/Luxembourg,49.6,6.2 Europe/Madrid,40.4,-3.7 Europe/Malta,35.9,14.5 Europe/Mariehamn,60.1,19.9 Europe/Minsk,53.9,27.6 Europe/Monaco,43.7,7.4 Europe/Moscow,55.8,37.6 Europe/Nicosia,35.2,33.4 Europe/Oslo,59.9,10.8 Europe/Paris,48.9,2.3 Europe/Podgorica,42.4,19.3 Europe/Prague,50.1,14.4 Europe/Riga,57,24.1 Europe/Rome,41.9,12.5 Europe/Samara,53.2,50.1 Europe/San_Marino,43.9,12.5 Europe/Sarajevo,43.9,18.4 Europe/Saratov,51.6,46 Europe/Simferopol,45,34.1 Europe/Skopje,42,21.4 Europe/Sofia,42.7,23.3 Europe/Stockholm,59.3,18.1 Europe/Tallinn,59.4,24.8 Europe/Tirane,41.3,19.8 Europe/Tiraspol,47,28.8 Europe/Ulyanovsk,54.3,48.4 Europe/Uzhgorod,50.4,30.5 Europe/Vaduz,47.1,9.5 Europe/Vatican,41.9,12.4 Europe/Vienna,48.2,16.3 Europe/Vilnius,54.7,25.3 Europe/Volgograd,48.7,44.4 Europe/Warsaw,52.2,21 Europe/Zagreb,45.8,16 Europe/Zaporozhye,50.4,30.5 Europe/Zurich,47.4,8.5 Indian/Antananarivo,-18.9,47.5 Indian/Chagos,-7.3,72.4 Indian/Christmas,-10.4,105.7 Indian/Cocos,-12.2,96.9 Indian/Comoro,-11.7,43.3 Indian/Kerguelen,-49.4,70.2 Indian/Mahe,-4.7,55.5 Indian/Maldives,4.2,73.5 Indian/Mauritius,-20.2,57.5 Indian/Mayotte,-12.8,45.2 Indian/Reunion,-20.9,55.5 Mexico/BajaNorte,32.5,-117 Mexico/BajaSur,23.2,-106.4 Mexico/General,19.4,-99.2 Pacific/Apia,-13.8,-171.7 Pacific/Auckland,-36.9,174.8 Pacific/Bougainville,-6.2,155.6 Pacific/Chatham,-44,-176.6 Pacific/Chuuk,7.4,151.8 Pacific/Easter,-27.1,-109.4 Pacific/Efate,-17.7,168.4 Pacific/Enderbury,-2.8,-171.7 Pacific/Fakaofo,-9.4,-171.2 Pacific/Fiji,-18.1,178.4 Pacific/Funafuti,-8.5,179.2 Pacific/Galapagos,-0.9,-89.6 Pacific/Gambier,-23.1,-134.9 Pacific/Guadalcanal,-9.5,160.2 Pacific/Guam,13.5,144.8 Pacific/Honolulu,21.3,-157.8 Pacific/Johnston,21.3,-157.8 Pacific/Kanton,-2.8,-171.7 Pacific/Kiritimati,1.9,-157.3 Pacific/Kosrae,5.3,163 Pacific/Kwajalein,9.1,167.3 Pacific/Majuro,7.2,171.2 Pacific/Marquesas,-9,-139.5 Pacific/Midway,28.2,-177.4 Pacific/Nauru,-0.5,166.9 Pacific/Niue,-19,-169.9 Pacific/Norfolk,-29.1,168 Pacific/Noumea,-22.3,166.4 Pacific/Pago_Pago,-14.3,-170.7 Pacific/Palau,7.3,134.5 Pacific/Pitcairn,-25.1,-130.1 Pacific/Pohnpei,7,158.2 Pacific/Ponape,7,158.2 Pacific/Port_Moresby,-9.5,147.2 Pacific/Rarotonga,-21.2,-159.8 Pacific/Saipan,15.2,145.8 Pacific/Samoa,-14.3,-170.7 Pacific/Tahiti,-17.5,-149.6 Pacific/Tarawa,1.4,173 Pacific/Tongatapu,-21.1,-175.2 Pacific/Truk,7.4,151.8 Pacific/Wake,19.3,166.6 Pacific/Wallis,-13.3,-176.2 Pacific/Yap,7.4,151.8 US/Alaska,61.2,-149.9 US/Aleutian,51.9,-176.7 US/Arizona,33.4,-112.1 US/Central,41.9,-87.7 US/East-Indiana,39.8,-86.2 US/Eastern,40.7,-74 US/Hawaii,21.3,-157.8 US/Indiana-Starke,41.3,-86.6 US/Michigan,42.3,-83 US/Mountain,39.7,-105 US/Pacific,34,-118.2 US/Samoa,-14.3,-170.7";
+function place() {
+  if (CFG.lat !== null && CFG.lon !== null) return { lat: CFG.lat, lon: CFG.lon, name: 'your location' };
+  let z = ''; try { z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+  const hit = (' ' + ZONES + ' ').split(' ' + z + ',')[1];
+  if (z && hit) { const [a, b] = hit.split(' ')[0].split(','); return { lat: +a, lon: +b, name: z.split('/').pop().replace(/_/g, ' ') }; }
+  return { lat: 0, lon: -new Date().getTimezoneOffset() / 4, name: 'the equator (time zone not recognised)' };
+}
+function sunTimes(date, lat, lon) {              // NOAA solar equations, good to a minute or two
+  const y = date.getFullYear(), n = Math.round((Date.UTC(y, date.getMonth(), date.getDate()) - Date.UTC(y, 0, 1)) / 864e5);
+  const g = 2 * Math.PI / 365 * (n + (12 - lon / 15 - 12) / 24), rad = Math.PI / 180;
+  const eq = 229.18 * (.000075 + .001868 * Math.cos(g) - .032077 * Math.sin(g) - .014615 * Math.cos(2 * g) - .040849 * Math.sin(2 * g));
+  const dec = .006918 - .399912 * Math.cos(g) + .070257 * Math.sin(g) - .006758 * Math.cos(2 * g) + .000907 * Math.sin(2 * g) - .002697 * Math.cos(3 * g) + .00148 * Math.sin(3 * g);
+  const q = Math.cos(90.833 * rad) / (Math.cos(lat * rad) * Math.cos(dec)) - Math.tan(lat * rad) * Math.tan(dec);
+  const half = clamp(Math.acos(clamp(q, -1, 1)) / rad / 15, .25, 11.75);        // polar day and night
+  const off = -new Date(y, date.getMonth(), date.getDate(), 12).getTimezoneOffset() / 60;
+  const noon = 12 - lon / 15 - eq / 60 + off, w = v => (v % 24 + 24) % 24;
+  return { sunrise: w(noon - half), sunset: w(noon + half), polar: q > 1 ? 'night' : q < -1 ? 'day' : '' };
+}
+
+/* ---------- weather ----------
+   Everything the scene needs to know is six numbers from 0 to 1. They glide
+   from one state to the next, so the weather never jumps. Nothing here uses
+   the internet: automatic weather is worked out from the date and the hour. */
+const PRESET = {
+  clear:   { label: 'Clear',         cloud: .1,  wind: .14 },
+  partly:  { label: 'Partly cloudy', cloud: .42, wind: .22 },
+  overcast:{ label: 'Overcast',      cloud: .95, wind: .25 },
+  drizzle: { label: 'Light rain',    cloud: .85, rain: .35, wind: .2 },
+  rain:    { label: 'Heavy rain',    cloud: 1,   rain: .9,  wind: .42 },
+  storm:   { label: 'Thunderstorm',  cloud: 1,   rain: 1,   storm: 1, wind: .75 },
+  snow:    { label: 'Snow',          cloud: .85, snow: .85, wind: .2 },
+  fog:     { label: 'Fog',           cloud: .72, fog: .95,  wind: .03 },
+  windy:   { label: 'Windy',         cloud: .45, wind: .95 }
+};
+const FIXED = Object.keys(PRESET), KEYS = ['cloud', 'rain', 'snow', 'fog', 'wind', 'storm'];
+const full = o => { const r = {}; for (const k of KEYS) r[k] = o[k] || 0; return r; };
+
+/* Automatic: every date gets one kind of day, told as [hour, weather] steps.
+   Each is weighted for [mild months, cold months]. A day begins with whatever
+   the day before ended on, and its hours shift a little so no two match.     */
+const DAYS = [
+  { odds: [17, 14], plan: [[4, 'clear'], [11, 'clear'], [14, 'partly'], [18, 'partly'], [21, 'clear']] },                                                  // fair
+  { odds: [13, 12], plan: [[3, 'partly'], [8, 'clear'], [12, 'partly'], [16, 'partly'], [19, 'clear'], [22, 'partly']] },                                 // passing cloud
+  { odds: [11, 13], plan: [[3, 'fog'], [8, 'fog'], [10.5, 'partly'], [15, 'clear'], [20, 'clear']] },                                                      // misty morning
+  { odds: [14, 2],  plan: [[4, 'clear'], [10, 'clear'], [13, 'partly'], [14.5, 'overcast'], [15.3, 'storm'], [16.6, 'storm'], [17.4, 'partly'], [20, 'clear']] },   // afternoon storm, clear by sunset
+  { odds: [11, 5],  plan: [[4, 'partly'], [8, 'overcast'], [10, 'drizzle'], [12, 'rain'], [14.5, 'rain'], [16, 'drizzle'], [17.2, 'partly'], [21, 'partly']] },  // a front passes through
+  { odds: [9, 7],   plan: [[4, 'partly'], [8, 'clear'], [9.5, 'drizzle'], [10.5, 'partly'], [13, 'clear'], [14.2, 'rain'], [15, 'partly'], [19, 'partly'], [20.5, 'drizzle'], [21.7, 'partly']] },  // showers and sun
+  { odds: [7, 10],  plan: [[4, 'partly'], [8, 'windy'], [17, 'windy'], [20, 'partly']] },                                                                  // blustery
+  { odds: [6, 9],   plan: [[4, 'overcast'], [11, 'overcast'], [13, 'drizzle'], [15, 'overcast'], [18, 'partly'], [22, 'overcast']] },                       // grey
+  { odds: [1, 14],  plan: [[4, 'overcast'], [7, 'snow'], [11, 'snow'], [13, 'overcast'], [16, 'partly'], [19, 'clear']] },                                  // morning snow, bright evening
+  { odds: [0, 6],   plan: [[4, 'partly'], [12, 'partly'], [15, 'overcast'], [17, 'snow'], [23, 'snow']] }                                                   // snow at dusk
+];
+function dayPlan(n) {                                                // n: days since 1970
+  const month = new Date(n * 864e5).getUTCMonth(), south = place().lat < 0, cold = south ? month > 4 && month < 9 : month > 10 || month < 3, w = DAYS.map(d => d.odds[cold ? 1 : 0]);
+  const pick = (m, seed) => { let r = hash(m, seed) * w.reduce((a, b) => a + b), i = 0; while (i < w.length - 1 && r >= w[i]) r -= w[i++]; return i; };
+  let i = pick(n, 701); if (i > 1 && i === pick(n - 1, 701)) i = pick(n, 704);        // seldom the same eventful day twice running
+  const shift = (hash(n, 702) - .5) * 1.6; return DAYS[i].plan.map(([h, k]) => [h + shift, k]);
+}
+let plan = null, planDay = -1;
+function autoWeather(n, h) {
+  if (n !== planDay) { const y = dayPlan(n - 1); plan = [[0, y[y.length - 1][1]], ...dayPlan(n)]; planDay = n; }
+  let i = 0; while (i < plan.length - 1 && h >= plan[i + 1][0]) i++;
+  const a = plan[i], b = plan[Math.min(i + 1, plan.length - 1)], span = Math.max(.01, b[0] - a[0]), t = a === b ? 0 : smooth(Math.max(0, 1 - 1.6 / span), 1, (h - a[0]) / span), A = full(PRESET[a[1]]), B = full(PRESET[b[1]]), o = {};   // each change takes up to an hour and a half
+  for (const k of KEYS) o[k] = mix(A[k], B[k], t);
+  const drift = noise((n % 997) * 24 / 2.2 + h / 2.2, 703) - .5; o.cloud = clamp(o.cloud + drift * .22 * (1 - Math.abs(o.cloud - .5))); o.wind = clamp(o.wind + drift * .16, .03, 1);
+  const thick = smooth(.5, .8, o.cloud); o.rain *= thick; o.snow *= thick; o.storm *= smooth(.7, .95, o.cloud); return o;            // no rain out of a clear sky
+}
+const describe = w => w.storm > .35 ? 'thunderstorm' : w.snow > .12 ? w.snow > .6 ? 'snow' : 'light snow' : w.rain > .6 ? 'heavy rain' : w.rain > .1 ? 'light rain' : w.fog > .4 ? 'fog' : w.fog > .12 ? 'mist' : w.wind > .65 ? 'windy' : w.cloud > .75 ? 'overcast' : w.cloud > .28 ? 'partly cloudy' : 'clear';
+
+const wx = full(PRESET.partly); wx.ground = 0;                       // what is on screen now; ground = lying snow
+const WX = { choice: 'auto', skip: 0, text: '', quick: 0 };
+const store = { get(k) { try { return JSON.parse(localStorage.getItem('mountain-' + k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem('mountain-' + k, JSON.stringify(v)); } catch (e) {} } };
+function weather(dt, h, first) {
+  const d = new Date(), day = Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5) + WX.skip, auto = WX.choice === 'auto', w = auto ? autoWeather(day, h) : full(PRESET[WX.choice]);
+  WX.text = auto ? 'Automatic weather: ' + describe(w) : 'Weather: ' + PRESET[WX.choice].label.toLowerCase();
+  const n = performance.now(), quick = WX.quick > n, play = mode === 'play', ease = s => first ? 1 : 1 - Math.exp(-dt / s);
+  for (const k of KEYS) wx[k] += (w[k] - wx[k]) * ease(quick ? .7 : play ? .3 : 10);
+  wx.ground += (Math.min(1, wx.snow * 1.5) - wx.ground) * ease(quick ? 1.6 : play ? 2 : 240);
+}
+const hurry = () => { WX.quick = performance.now() + 8000; };
+
+/* ---------- colours of things, before lighting ---------- */
+const M = ['#000000', '#f4f8fd',                          // 1 snow
+  '#8d8680','#6a6668','#47464f','#a8907c','#75706a',      // 2-6 rock, warm granite, scree
+  '#86683a','#ae8842','#d0a854','#e6c878',                // 7-10 golden grass
+  '#2c4430','#456341','#628253','#87a468',                // 11-14 green bush
+  '#4a5f5c','#6a8079','#8ca096','#b2c2b2',                // 15-18 sage
+  '#57452c','#7d6136','#a48242','#c9a55a',                // 19-22 olive and rust
+  '#4f3640','#74505a','#9a6c6c','#bf9486',                // 23-26 heather
+  '#6a625e','#8f8883','#b3aca6','#cfc9c2','#3a3433',      // 27-31 boardwalk
+  '#4a3b35','#77655a','#8c3a24','#c25a2c','#e68a3c',      // 32-36 beech tree
+  '#7a4a34','#a8443a','#74302c','#2a2a34','#3c342f',      // 37-41 cabin, lamp post
+  '#b5793f','#ead9bd','#2c2320','#cc6230','#f1e4d2',      // 42-46 guanaco, fox
+  '#23222a','#e8e6e2','#e0452e','#2f6f9e','#d9a27c',      // 47-51 condor, kayak
+  '#a9b8b4','#8b6c48','#e8b23c'                           // 52-54 trout, bare earth, balloon
+].map(hex);
+
+/* ---------- scene, rebuilt on resize ---------- */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d', { alpha: false });
+let W, H, Y0, img, buf, sky, front, LA, MT, FC, SN, EL, mirror, fg, stars, milky, P, field, FW, clouds, tufts, lamps, cabin, peak, walk, L = null, cachedH = -1;
+const curve = (pts, u) => { let i = 0; while (i < pts.length - 2 && u > pts[i + 1][0]) i++; const a = pts[i], b = pts[i + 1]; return mix(a[1], b[1], clamp((u - a[0]) / (b[0] - a[0]))); };
+
+function build() {
+  const dpr = devicePixelRatio || 1, pw = innerWidth * dpr, ph = innerHeight * dpr, s = Math.max(1, Math.round(Math.min(ph / 180, pw / 230)));
+  W = Math.max(60, Math.ceil(pw / s)); H = Math.max(60, Math.ceil(ph / s));
+  cv.width = W; cv.height = H; cv.style.width = W * s / dpr + 'px'; cv.style.height = H * s / dpr + 'px';
+  img = ctx.createImageData(W, H); buf = new Uint32Array(img.data.buffer); Y0 = Math.round(H * .52); sky = new Uint32Array(W * Y0); cachedH = -1;
+  const n = W * H, k = clamp(H / 180, .85, 1.5); front = new Uint32Array(n); LA = new Uint8Array(n); MT = new Uint8Array(n); FC = new Float32Array(n); SN = new Float32Array(n); EL = new Float32Array(n);
+  const put = (x, y, la, m, f = 0, sn = .5, el = 0) => { x = Math.round(x); y = Math.round(y); if (x < 0 || x >= W || y < 0 || y >= H) return; const i = y * W + x; LA[i] = la; MT[i] = m; FC[i] = f; SN[i] = sn; EL[i] = el; };
+
+  // a pale range far behind, then the massif and its granite towers
+  for (let x = 0; x < W; x++) { const u = x / W, hh = (13 + 15 * noise(u * 9 + 3, 1) + 7 * Math.abs(noise(u * 30, 2) - .5) * 2) * k; for (let j = 0; j < hh; j++) put(x, Y0 - 1 - j, 1, noise(x / 4 + j * .4, j / 3) < .42 + j / hh * .5 ? 1 : 3, noise(x / 5 + j * .5, 9) * 2 - 1, .3, j / hh * .5); }
+  const RIDGE = [[0,.2],[.05,.31],[.09,.44],[.125,.62],[.15,.72],[.17,.69],[.2,.86],[.215,.99],[.23,.93],[.25,.8],[.285,.7],[.31,.5],[.35,.37],[.4,.31],[.44,.36],[.47,.5],[.487,.8],[.497,.86],[.51,.62],[.525,.7],[.54,1.02],[.55,1.08],[.563,.9],[.572,.6],[.588,.82],[.6,.93],[.612,.84],[.625,.55],[.66,.42],[.7,.55],[.735,.77],[.77,.84],[.8,.74],[.84,.52],[.89,.33],[.94,.22],[1,.15]];
+  const top = 57 * k, sk = new Float32Array(W + 4), relief = (x, d) => noise((x + d * .5) / 13 + 5, d / 26 + 2) * 1.15 + noise((x - d * .55) / 6 + 30, d / 12) * .5 + noise((x + d * .3) / 2.6 + 60, d / 5) * .2;
+  for (let x = 0; x < W + 4; x++) { const u = x / W; sk[x] = top * (curve(RIDGE, u) + (noise(x / 4.5, 31) - .5) * .09 + (noise(x / 1.7, 32) - .5) * .06); }
+  peak = { x: Math.round(W * .215), y: Y0 - Math.round(sk[Math.round(W * .215)]) };
+  for (let x = 0; x < W; x++) {
+    const u = x / W, tower = Math.max(0, 1 - Math.abs(u - .548) / .09), edge = clamp((sk[Math.min(W + 3, x + 2)] - sk[Math.max(0, x - 2)]) / 9, -1, 1);
+    for (let j = 0; j < sk[x]; j++) {
+      const d = sk[x] - j, el = j / top, f = clamp((relief(x + 1, d) - relief(x - 1, d)) * 5.2 + edge * .7 * Math.exp(-d / 9)), g = clamp((relief(x - 1, d) - relief(x + 1, d)) * 5.2 - edge * .7 * Math.exp(-d / 9)), face = f - g;
+      const steep = Math.abs(face) * .22 + Math.max(0, Math.abs(edge) - .35) * .3 * Math.exp(-d / 7) + tower * mix(.2, .6, smooth(.2, .55, el)), sn = noise(x / 6 + 11, j / 3.4) * .5 + noise(x / 2.2 + d * .3, j / 1.8) * .26;
+      const ez = el + (noise(x / 5, j / 4 + 30) - .5) * .3, snow = el * 1.02 + .2 - steep - sn > 0 && el > .08 + noise(x / 7, 77) * .13, rock = tower > .1 && ez > .36 ? (noise(x / 2, j / 6) > .6 ? 2 : d < 7 ? 4 : 5) : ez < .28 ? (sn > .42 ? 6 : 3) : sn > .5 ? 4 : 3;
+      put(x, Y0 - 1 - j, 2, snow ? 1 : rock, face, .25 + steep * .55 + (1 - el) * .3, el);
+    }
+  }
+  // golden hills along the far shore, and a small cabin
+  const hill = x => { const u = x / W; return (curve([[0,6],[.1,9],[.2,10],[.3,7],[.36,4],[.46,3],[.56,3],[.64,6],[.75,10],[.88,15],[1,19]], u) + noise(x / 14, 51) * 4 - 1.5 + (noise(x / 3, 52) - .5) * 1.4) * k; };
+  for (let x = 0; x < W; x++) { const hh = hill(x), sl = clamp((hill(x + 3) - hill(x - 3)) / 3, -1, 1); for (let j = 0; j < hh; j++) { const d = hh - j, r = noise(x / 11 + d * .22, d / 5 + 4) * .6 + noise(x / 3, j / 2) * .4, scrub = noise(x / 5 + 70, j / 2.4) > .64; put(x, Y0 - 1 - j, 3, j < 1 ? 6 : scrub ? (r > .5 ? 20 : 19) : 7 + clamp(Math.floor(r * 4.6 - .6 + dith(x, j) * .6 + (d < 1.5 ? .6 : 0)), 0, 3), sl + (r - .5), scrub ? .62 : .3 + r * .35, .1); } }
+  const cx = Math.round(W * .425), cy = Y0 - 2; cabin = { x: cx, y: cy, lights: [[2, 1], [2, 2], [3, 1], [3, 2], [8, 3]] };
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 12; i++) put(cx + i, cy - j, 3, j % 2 ? 37 : 32, 0, .95); for (let j = 0; j < 4; j++) for (let i = j - 1; i < 13 - j; i++) put(cx + i, cy - 5 - j, 3, j === 0 ? 39 : 38, 0, .15); put(cx + 9, cy - 9, 3, 4); put(cx + 9, cy - 10, 3, 4); put(cx + 9, cy - 8, 3, 4);
+  for (const [a, b] of cabin.lights) { put(cx + a, cy - b, 3, 40, 0, 2); } for (const [a, b] of [[8, 0], [8, 1], [9, 0], [9, 1]]) put(cx + a, cy - b, 3, 41, 0, 2); for (let i = 0; i < 6; i++) put(cx + 13 + i, Y0 + 1, 3, i % 2 ? 31 : 28, 0, .4);
+
+  // near shore
+  fg = new Float32Array(W + 1); for (let x = 0; x <= W; x++) fg[x] = H * curve([[0,.745],[.12,.725],[.3,.7],[.45,.69],[.58,.705],[.68,.712],[.76,.69],[.86,.655],[1,.62]], x / W) + noise(x / 8, 61) * 4 - 2;
+  const shrubby = u => 1 - smooth(.5, .66, u);
+  for (let x = 0; x < W; x++) for (let y = Math.max(Y0, Math.floor(fg[x])); y < H; y++) { const d = y - fg[x], r = noise(x / 9, y / 3) * .55 + noise(x / 2.6, y / 1.6) * .45, wild = noise(x / 18 + 9, y / 7) * .6 + shrubby(x / W) * .5; const t = clamp(Math.floor(r * 4.8 - .8 + dith(x, y) * .7), 0, 3); put(x, y, 4, d < 1.3 ? 6 : (wild > .62 ? 19 : 7) + t, 0, .28 + r * .5); }
+  for (let y = Math.floor(H * .8); y < H; y++) for (let x = Math.floor(W * .66); x < W; x++) { const q = 1 - Math.hypot((x - W * .82) / (W * .11), (y - H * .885) / (H * .045)) + (noise(x / 5, y / 2) - .5) * .9; if (q > .1) put(x, y, 4, q > .45 ? 19 : 53, 0, .4); }
+
+  // islands, each with its own mirror line
+  mirror = new Int16Array(n).fill(-1); const isles = [[.595, 11, .088, 8], [.045, 27, .085, 7], [.3, 7, .035, 3]];
+  for (const [f, dy, hw, ih] of isles) { const x0 = W * f, by = Y0 + Math.round(dy * k), w = W * hw; for (let x = Math.max(0, Math.floor(x0 - w)); x < Math.min(W, x0 + w); x++) { const q = 1 - ((x - x0) / w) ** 2, hh = Math.max(1, ih * k * Math.pow(q, .7) * (.6 + noise(x / 7, dy) * .7)); for (let j = 0; j < hh; j++) { const r = noise(x / 3, j / 1.8 + dy); put(x, by - j, 3, j < 1 ? 6 : r > .58 ? 11 + (j > hh * .6 ? 2 : 1) : r > .4 ? 19 + (j > hh * .55 ? 2 : 0) : 8, (x < x0 ? .5 : -.5), .4 + r * .3, .05); }
+      for (let j = 1; j < hh; j++) if (by + j < H) mirror[(by + j) * W + x] = by - j; } }
+
+  // the boardwalk, winding down to the shore
+  const yE = Math.round(H * .748); walk = { yE, cx: s => W * mix(.7, .515, Math.pow(s, .82)), hw: s => mix(3.2, 23, Math.pow(s, 1.2)) * k };
+  for (let y = H + 2, pl = 0; y > yE; pl++) {                        // plank by plank, away from you
+    const s0 = clamp((y - yE) / (H - yE)), ph = Math.max(2, Math.round(6.2 * Math.pow(s0, 1.1) * k)), tone = 28 + Math.floor(hash(pl, 3) * 2.7), ja = hash(pl, 1), jb = hash(pl, 2);
+    for (let q = 0; q < ph; q++) { const yy = y - q, s = clamp((yy - yE) / (H - yE)), c = walk.cx(s), w = walk.hw(s), a = c - w + ja * w * .13, b = c + w - jb * w * .13, last = q === 0; if (yy <= yE) break;
+      for (let x = Math.floor(a) - 1; x <= b + 1; x++) { const side = x < a || x > b, nail = ph > 3 && q === 2 && Math.abs(Math.abs(x - c) - w * .66) < .6; put(x, yy, 4, side ? 31 : last ? (ph > 2 ? 31 : 27) : nail ? 31 : q === ph - 1 && ph > 2 ? Math.min(30, tone + 1) : noise(x / 7, pl * 3) > .68 ? tone - 1 : tone, 0, side || last ? .8 : .4 + hash(pl, 4) * .25); } }
+    y -= ph;
+  }
+  for (let x = Math.round(W * .69); x < W; x++) { const u = (x - W * .69) / (W * .31), y = Math.round(yE - 1 - Math.sin(u * 2.2) * 9 * k + u * 3), w = u < .4 ? 3 : 2; for (let j = 0; j < w; j++) put(x, y + j, 4, x % 4 === 0 ? 31 : 28 + (hash(x >> 2, 7) * 2.4 | 0), 0, .45); put(x, y + w, 4, 31, 0, .9); }
+
+  // bushes, back to front
+  const PAL = [11, 15, 19, 23, 11, 15], list = []; let tries = 0;
+  while (list.length < W * .5 && tries++ < 2000) { const u = hash(tries, 71), x = u * W, y0 = fg[Math.round(x)] + 3, y = mix(y0, H + 5, Math.pow(hash(tries, 72), .8)), s = clamp((y - yE) / (H - yE)), dep = clamp((y - H * .66) / (H * .34)), r = mix(3, 13, dep) * (.65 + hash(tries, 73) * .6) * k; if (u > .72 && hash(tries, 74) > (y < H * .76 ? .75 : .1)) continue; if (y > yE - 8 && Math.abs(x - walk.cx(s)) < walk.hw(s) + r * 1.05) continue; if (u > .72 && Math.abs(y - yE) < 9) continue; list.push({ x, y, r, p: PAL[hash(tries, 75) * 6 | 0], s: tries }); }
+  list.sort((a, b) => a.y - b.y);
+  for (const b of list) for (let y = Math.floor(b.y - b.r * .95); y <= b.y; y++) for (let x = Math.floor(b.x - b.r * 1.15); x <= b.x + b.r * 1.15; x++) { const dx = (x - b.x) / (b.r * 1.1), dy = (y - b.y) / b.r, lump = noise(x / (1.6 + b.r * .14) + b.s, y / (1.4 + b.r * .12)), q = Math.sqrt(dx * dx + dy * dy) + (lump - .5) * .55; if (q > .88) continue; const li = .42 - dy * .55 - dx * .12 + (lump - .5) * 1.15; put(x, y, 4, b.p + clamp(Math.floor(li * 3.7 + dith(x, y) * .8 - .5), 0, 3), 0, .95 - li * .6); }
+
+  // a wind-bent beech in autumn red, leaning off the left edge
+  const tx = W * .035, ty = fg[Math.round(tx)] + 12, th = 47 * k;
+  for (let j = 0; j < th; j++) { const u = j / th, x = tx + Math.sin(u * 1.7) * 9 * u, w = mix(4.5, 1.6, u); for (let i = 0; i < w; i++) put(x + i, ty - j, 4, i < w * .4 ? 33 : 32, 0, .9); }
+  for (const [a, l, h0] of [[.5, 17, .5], [2.75, 12, .56], [.3, 22, .74], [2.6, 11, .8], [.75, 18, .93]]) for (let j = 0; j < l * k; j++) put(tx + 9 * h0 + Math.cos(a) * j, ty - th * h0 - Math.sin(a) * j * .7, 4, 32, 0, .8);
+  for (const [ox, oy, rx, ry, sd] of [[-9, .72, 13, 5, 1], [17, .7, 15, 5, 2], [-3, .92, 15, 6, 3], [22, .92, 18, 5.5, 4], [8, 1.12, 16, 6, 5], [30, 1.07, 12, 4, 6]]) { const cx = tx + 6 + ox * k, cy = ty - th * oy; for (let y = Math.floor(cy - ry * k); y <= cy + ry * k; y++) for (let x = Math.floor(cx - rx * k); x <= cx + rx * k; x++) { const dx = (x - cx) / (rx * k), dy = (y - cy) / (ry * k), l = noise(x / 2.6 + sd * 7, y / 1.9), q = dx * dx + dy * dy + (l - .5) * .9; if (q < .85) put(x, y, 4, 34 + clamp(Math.floor((.5 - dy * .5 + (l - .5) * 1.3) * 3), 0, 2), 0, .75 - (l - .5) + dy * .25); } }
+
+  // lamps beside the boardwalk
+  lamps = [.03, .2, .5].map(s => { const y = Math.round(mix(yE, H, s)); return { x: Math.round(walk.cx(s) + walk.hw(s) + 2 + s * 5), y, h: Math.round(mix(6, 24, s) * k), b: s > .3 ? 2 : s > .1 ? 1 : 0 }; }); lamps.push({ x: Math.round(W * .84), y: yE - 5, h: 5, b: 0 });
+  for (const p of lamps) for (let j = 0; j < p.h; j++) { put(p.x, p.y - j, 4, 41, 0, 2); if (p.b > 1) put(p.x + 1, p.y - j, 4, 33, 0, 2); }
+  tufts = []; for (let i = 0; i < W * .32; i++) { const right = i % 3, x = right ? W * mix(.66, 1, hash(i, 81)) : W * hash(i, 81) * .6, y = mix(fg[Math.round(x)] + 4, H + 4, Math.pow(hash(i, 82), .7)), s = clamp((y - yE) / (H - yE)); if (y > yE - 7 && Math.abs(x - walk.cx(s)) < walk.hw(s) + 3 || right && Math.abs(y - yE) < 8) continue; tufts.push({ x, y, l: mix(3, 14, clamp((y - H * .66) / (H * .34))) * (.7 + hash(i, 83) * .6) * k, p: x * .06 + hash(i, 84) }); } tufts.sort((a, b) => a.y - b.y);
+
+  P = Y0 * 2; stars = [];
+  for (let i = 0, m = W * P / 75; i < m; i++) { const r = hash(i, 11); stars.push({ x: hash(i, 1) * W | 0, y: hash(i, 2) * P, m: r > .975 ? 2 : r > .8 ? 1 : 0, p: hash(i, 3) * 6.28, s: .6 + hash(i, 4) * 2.2, c: [[255,255,255],[190,214,255],[255,226,190]][hash(i, 5) * 3 | 0] }); }
+  milky = new Float32Array(W * P); const r1 = Math.max(1, Math.round(P / 24)), r2 = Math.max(1, Math.round(P / 7));
+  for (let y = 0; y < P; y++) for (let x = 0; x < W; x++) { const c = W * (.44 + .24 * Math.sin(y / P * 6.283 - .4)), d = (x - c) / (W * .13), q = noise(x / 24, y / P * r1, r1) * .6 + noise(x / 7 + 90, y / P * r2, r2) * .4; milky[y * W + x] = Math.exp(-d * d) * smooth(.22, .8, q) * (1 - .75 * Math.exp(-Math.pow((d + (q - .5) * 1.6) * 3.4, 2))) * 1.3; }
+  FW = W + 100; field = new Float32Array(FW * Y0);                   // long wind-combed cloud
+  for (let y = 0; y < Y0; y++) { const q = 1 / (1.12 - y / Y0), v = 30 * q; for (let x = 0; x < FW; x++) { const sx = (x - FW * .35) * (.5 + .3 * Math.min(2.4, q)), a = sx - v * .9; field[y * FW + x] = noise(a / 58 + 21, v / 13 + 6) * .5 + noise(a / 24 + 70, v / 4.4 + sx / 60) * .32 + noise(a / 8 + 20, v / 2 + sx / 34) * .24; } }
+  clouds = [];
+  for (let i = 0; i < 9; i++) { const far = i > 4, w = Math.round(far ? 24 + hash(i, 21) * 30 : 48 + hash(i, 21) * 44), hh = Math.round(w * (far ? .24 : .34)), puffs = [];
+    for (let j = 0; j < 10; j++) { const u = (j + .5) / 10, env = Math.sin(Math.PI * (u * .84 + .08)) * (.55 + .45 * hash(i, j + 340)), r = hh * (.2 + hash(i * 11 + j, 22) * .17); puffs.push([mix(.12, .88, u) * w, hh - 1 - Math.max(0, env * hh - r) * .97, r]); }
+    const a = new Uint8Array(w * hh); for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) { let best = 0; for (const [cx, cy, r] of puffs) { const dx = (x - cx) / 1.4, dy = y > cy ? (y - cy) * .32 : y - cy, q = r - Math.sqrt(dx * dx + dy * dy); if (q > 0) best = Math.max(best, clamp(.52 - (y - cy) / r * .42 - dx / r * .26, .01, 1)); } if (best > 0) a[y * w + x] = 1 + clamp(Math.floor(best * 3.4 + dith(x, y) - .35), 0, 3); }
+    clouds.push({ w, hh, a, need: [.2, .3, .42, .55, .7, .12, .25, .4, .6][i], x: (i * .37 + hash(i, 23) * .3) % 1 * (W + 100), y: Math.round(far ? Y0 * mix(.5, .66, hash(i, 24)) - hh : Y0 * mix(.16, .44, hash(i, 24)) - hh * .4), v: far ? .3 : .7 + hash(i, 25) * .5 }); }
+}
+
+/* ---------- pixels ---------- */
+const set = (x, y, c) => { x |= 0; y |= 0; if (x >= 0 && x < W && y >= 0 && y < H) buf[y * W + x] = c; };
+function blend(x, y, c, a) {
+  x |= 0; y |= 0; if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = y * W + x, p = buf[i], r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
+  buf[i] = (255 << 24 | b + (c[2] - b) * a << 16 | g + (c[1] - g) * a << 8 | r + (c[0] - r) * a) >>> 0;
+}
+function add(x, y, c, a) {                                                       // light: brightens, never darkens
+  x |= 0; y |= 0; if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = y * W + x, p = buf[i];
+  buf[i] = (255 << 24 | Math.min(255, (p >> 16 & 255) + c[2] * a) << 16 | Math.min(255, (p >> 8 & 255) + c[1] * a) << 8 | Math.min(255, (p & 255) + c[0] * a)) >>> 0;
+}
+function halo(cx, cy, R, c, a, sq = 1, bottom = 1e9) {                            // stepped, dithered glow
+  for (let y = Math.ceil(cy - R * sq); y <= Math.min(bottom, cy + R * sq); y++) for (let x = Math.ceil(cx - R); x <= cx + R; x++) {
+    const q = 1 - Math.hypot(x - cx, (y - cy) / sq) / R; if (q <= 0) continue;
+    const v = Math.floor(q * q * 7 + dith(x, y)) / 7; if (v > 0) add(x, y, c, v * a);
+  }
+}
+
+/* ---------- light: recomputed only when the time or the weather moves ---------- */
+const lum = c => c[0] * .3 + c[1] * .55 + c[2] * .15;
+function light(h) {
+  const k = keys(h), dawn = smooth(4.7, 5.8, h) * (1 - smooth(6.8, 8, h)), dusk = smooth(16.4, 17.5, h) * (1 - smooth(18.7, 20, h)), low = Math.max(dawn, dusk), am = h < 12;
+  const grey = smooth(.5, 1, wx.cloud), gloom = clamp(grey * .18 + wx.rain * .2 + wx.storm * .22) * (1 - .55 * k[10]), clear = (1 - grey * .93) * (1 - wx.fog * .6), murk = clamp(wx.fog + wx.rain * .3 + wx.snow * .42);
+  const dull = (c, a) => { const g = lum(c) * (1 - gloom); return mix3(c, [g * .93, g * .98, g * 1.07], a); };
+  const s = k.slice(1, 5).map((c, i) => dull(c, grey * (.86 - low * .3)).map(v => v * (1 - gloom * .35))), amb = dull(k[6].map(v => v * 255), grey * .6).map(v => v / 255 * (1 - gloom * .25));
+  // sun rises over the left shoulder of the range and sets past the right one
+  const sunX = W * mix(.045, .95, (h - 6) / 12), sunY = Y0 + 2 - Y0 * 1.2 * Math.sin(Math.PI * (h - 6) / 12), heat = am ? 1 - smooth(6.3, 8, h) : smooth(15.6, 17.4, h), sunR = mix(6, 10, heat);
+  const sunC = mix3([255, 250, 222], am ? [255, 168, 110] : [255, 104, 44], heat), coreC = mix3([255, 255, 240], am ? [255, 238, 176] : [255, 210, 96], heat);
+  const mq = ((am ? h + 24 : h) - 19.4) / 9.4, moon = mq > 0 && mq < 1 ? smooth(0, .06, mq) * (1 - smooth(.94, 1, mq)) * clear * (1 - wx.fog * .8) : 0, moonX = W * mix(.02, .98, mq), moonY = Y0 * (.86 - .62 * Math.sin(Math.PI * clamp(mq)));
+  const l = { h, sky: s, tint: dull(k[5], grey * .8), amb, star: k[10] * (1 - smooth(.25, .85, wx.cloud)) * (1 - wx.fog * .85), low, dawn, dusk, sunX, sunY, sunC, coreC, sun: h > 5.2 && h < 18.9, moonX, moonY, moon, clear, murk, gloom };
+  l.night = am ? 1 - smooth(5, 6.2, h) : smooth(17.5, 19, h); l.dim = Math.max(l.night, gloom > .3 ? (gloom - .3) * 1.2 : 0);
+  l.fogC = mix3(s[3], [lum(s[2]), lum(s[2]) * 1.02, lum(s[2]) * 1.06], .45 + .3 * grey);
+  const cL = dull(k[7], grey * .75).map(v => v * (1 - gloom * .5)), cD = dull(k[8], grey * .75).map(v => v * (1 - gloom * .85)), flip = low * .85;
+  l.cloud = [0, 1, 2, 3].map(q => mix3(cD, cL, mix(q, 3 - q, dusk * .85) / 3)); l.cloudA = mix(.95, .45, l.star);
+
+  const N = 28, ramp = []; for (let i = 0; i <= N; i++) { const v = i / N; ramp.push(v < .42 ? mix3(s[0], s[1], v / .42) : v < .76 ? mix3(s[1], s[2], (v - .42) / .34) : mix3(s[2], s[3], (v - .76) / .24)); }
+  const cover = mix(k[9] * (.5 + wx.cloud * .7), 1.55, grey), off = clamp(h / 24) * 96, glow = l.sun ? (am ? smooth(5.2, 6.1, h) * (1 - smooth(8, 10.5, h)) : smooth(14.5, 16.5, h) * (1 - smooth(18, 18.9, h))) * mix(clear, 1, .18) : 0;
+  const rays = low * glow, R = mix(56, Math.max(120, W * .44), low), gy = Math.min(sunY, Y0 - 6), gc = mix3([255, 246, 210], am ? [255, 206, 150] : [255, 150, 62], low), hot = am ? [255, 228, 170] : [255, 204, 96], pink = am ? [255, 140, 140] : [255, 84, 72], drift = Math.floor(h / 24 * P);
+  for (let y = 0; y < Y0; y++) for (let x = 0; x < W; x++) {
+    const d = dith(x, y); let c = ramp[Math.min(N, Math.floor(y / Y0 * N + d))];
+    if (l.star > .2) { const a = milky[((y - drift + P) % P) * W + x] * (l.star - .2) * 1.25 * (1 - moon * .35), q = Math.floor(a * 7 + d) / 7; if (q > 0) c = [c[0] + q * 78, c[1] + q * 74, c[2] + q * 108]; }
+    const dx = (x - sunX) / mix(1, 1.45, low), dy = y - gy, dist = Math.sqrt(dx * dx + dy * dy), near = glow ? clamp(1 - dist / R) : 0;
+    if (near > 0) { let q = near * near * glow * .85; if (rays > .05 && dist > sunR) { const a = Math.atan2(dy, dx), b = noise(a * 8 + 81, 3) * .6 + noise(a * 21 + 9, 5) * .4; q += smooth(.48, .72, b) * rays * near * .46; } c = mix3(c, gc, Math.min(1, Math.floor(q * 12 + d) / 12)); }
+    const fx = x + (off | 0), f = field[y * FW + fx], cut = .8 - cover * .34, body = smooth(cut, cut + .16, f);
+    if (body > 0) {
+      const toward = field[Math.min(Y0 - 1, y + 2) * FW + clamp(fx + (sunX > x ? 2 : -2), 0, FW - 1)], edge = clamp((f - toward) * 7 + .45 - grey * (f - .5) * 1.1); let cc = mix3(cD, cL, Math.floor(edge * 4 + d) / 4);
+      const reach = low * clear * clamp(1.15 - dist / (R * 1.5)) + low * (1 - clear) * near * .5; if (reach > 0) cc = mix3(cc, mix3(pink, hot, clamp(near * 1.7 * edge + near * near)), Math.floor(clamp(reach * (.35 + edge * .8)) * 6 + d) / 6);
+      c = mix3(c, cc, Math.floor(body * mix(mix(.55, .92, low), .96, grey) * (1 - .55 * l.star) * 5 + d) / 5);
+    }
+    if (moon > .03) { const ex = x - moonX, ey = y - moonY, r = Math.sqrt(ex * ex + ey * ey); if (r < 7) { const lit = Math.hypot(ex - 3.4, ey + 1.6) < 8.2, cr = (ex + 1) ** 2 + (ey + 1) ** 2 < 3 || (ex - 3) ** 2 + (ey - 2) ** 2 < 3; c = mix3(c, lit ? cr ? [210, 214, 226] : [250, 248, 234] : [60, 76, 112], moon * (lit ? 1 : .5)); } else if (r < 38) c = mix3(c, [156, 180, 232], Math.floor((1 - r / 38) ** 2 * .5 * moon * 10 + d) / 10); }
+    if (l.sun && clear > .08) { const ex = x - sunX, ey = y - sunY, r = Math.sqrt(ex * ex + ey * ey); if (r < sunR) c = mix3(c, r < sunR - 1.3 ? mix3(coreC, sunC, clamp(ey / sunR * .5 + .35) * heat) : mix3(sunC, coreC, .3), clamp(clear * 1.15)); }
+    if (murk > .02) c = mix3(c, l.fogC, Math.floor(clamp(murk * (.42 + .62 * y / Y0)) * 9 + d) / 9);
+    sky[y * W + x] = pack(c);
+  }
+
+  // land: snow and rock turned towards or away from the light, then haze and mist
+  const side = l.night > .6 ? (mq < .5 ? 1 : -1) : am ? 1 : -1, alp = am ? [255, 150, 138] : [255, 126, 66], blue = mix3([150, 172, 220], [120, 104, 168], low), G = wx.ground, haze = [0, .46, .15, .07, 0], fogAt = [0, .97, .93, .78, .2];
+  l.rgb = M.map(c => c.map((v, j) => v * amb[j] * (1 - .3 * dusk)));
+  for (let i = 0; i < front.length; i++) {
+    const la = LA[i]; if (!la) { front[i] = 0; continue; }
+    const x = i % W, y = (i / W) | 0, d = dith(x, y); let m = MT[i]; let bed = 1; if (G > .02 && m !== 31 && m !== 1 && SN[i] < G * .86 - d * .12) { bed = la > 2 ? clamp((lum(M[m]) - 45) / 125) * .99 : 1; m = 1; }     // lying snow keeps the shape of what is under it
+    let c = bed < 1 ? mix3([164, 182, 218], M[1], bed) : M[m], f = FC[i] * side, r, g, b;
+    if (la < 3) {                                                    // peaks
+      const lit = Math.floor(clamp(.5 + f * .62) * 4 + d * .9) / 4, sh = mix(1, mix(.6, 1.1, lit), .35 + .65 * clear), boost = 1 + l.night * moon * .55 * lit + l.night * .12;
+      r = c[0] * amb[0] * sh * boost; g = c[1] * amb[1] * sh * boost; b = c[2] * amb[2] * sh * boost;
+      const cool = (1 - lit) * .22 * clear; r = mix(r, blue[0] * amb[0] * .72, cool); g = mix(g, blue[1] * amb[1] * .72, cool); b = mix(b, blue[2] * amb[2] * .95, cool);
+      const a = low * clear * lit * smooth(.12, .75, EL[i]) * (m === 1 ? .82 : .5); if (a > .02) { r = mix(r, alp[0], a); g = mix(g, alp[1], a); b = mix(b, alp[2], a); }
+    } else {
+      const sh = (la === 3 ? 1 + f * .22 * clear : 1) * (1 - (la === 4 ? .32 : .2) * dusk), wetD = m === 1 ? 1 : 1 - wx.rain * .16; r = c[0] * amb[0] * sh * wetD; g = c[1] * amb[1] * sh * wetD; b = c[2] * amb[2] * sh * wetD;
+      if (la === 3 && low > 0) { const a = low * clear * .24 * clamp(.5 + f); r = mix(r, alp[0], a); g = mix(g, alp[1] + 20, a); b = mix(b, alp[2] - 20, a); }
+    }
+    const hz = clamp(haze[la] * (la < 3 ? 1.25 - EL[i] * .6 : 1)), fo = la === 4 ? clamp(murk * .5 * (1 - (y - H * .6) / (H * .34))) : clamp(murk * fogAt[la] * (la < 3 ? 1.02 : 1) * (wx.fog > .4 ? 1.06 : 1));
+    r = mix(r, s[3][0], hz); g = mix(g, s[3][1], hz); b = mix(b, s[3][2], hz); if (fo > .01) { const q = Math.min(1, Math.floor(fo * 12 + d) / 12); r = mix(r, l.fogC[0], q); g = mix(g, l.fogC[1], q); b = mix(b, l.fogC[2], q); }
+    front[i] = pack([r, g, b]);
+  }
+  l.lut = l.rgb.map(pack); return l;
+}
+
+/* ---------- surprises ----------
+   One at a time, minutes apart. Each has the solar hours (and weather) it
+   suits, a length in seconds, and a draw step for each layer.            */
+const GAP = { event: [300, 840] };
+const wait = (g, play) => mode === 'play' ? mix(play[0], play[1], Math.random()) : mix(g[0], g[1], Math.random());
+const dry = () => wx.rain < .25 && wx.snow < .3 && wx.fog < .4, calm = () => dry() && wx.wind < .6, seeSky = () => wx.cloud < .6 && wx.fog < .3;
+const lake = (x, y) => { x |= 0; y |= 0; return x >= 0 && x < W && y >= Y0 && y < H && !front[y * W + x]; };
+const wset = (x, y, c) => { if (lake(x, y)) set(x, y, c); };
+function ring(cx, cy, r, a, l) { if (a <= 0) return; const n = Math.ceil(r * 5) + 4, c = mix3(l.sky[3], [255, 255, 255], .4); for (let i = 0; i < n; i++) { const q = i / n * 6.283, x = cx + Math.cos(q) * r, y = cy + Math.sin(q) * r * .3; if (lake(x, y)) blend(x, y, c, a); } }
+const EVENTS = {
+  condor: { label: 'Soaring condor', at: 11, ok: h => h > 7 && h < 18 && dry(), len: 42, draw(layer, e, l, t, s) {
+    if (layer !== 'far') return; const u = e / 42, dir = s.a < .5 ? 1 : -1, x = Math.round(W * (dir > 0 ? u * 1.3 - .15 : 1.15 - u * 1.3) + Math.sin(u * 12) * 22), y = Math.round(Y0 * .42 + Math.sin(u * 9 + s.b * 6) * 13), bank = Math.sin(u * 12 + 1.6) * .3, B = l.lut[47], C = l.lut[48], flap = u > .4 && u < .47 ? Math.sin(e * 9) * .35 : 0;
+    for (let i = -11; i <= 11; i++) { const a = Math.abs(i), yy = y - a * (.2 + flap) + (a > 7 ? (a - 7) * -.45 : 0) + i * bank, th = a < 8 ? 2.4 - a * .12 : 1; for (let j = 0; j < th; j++) set(x + i, yy + j, j === 0 && a > 2 && a < 8 ? C : B); if (a > 7 && a % 2) set(x + i, yy + 1.6, B); } for (let j = -1; j < 4; j++) { set(x, y + j, B); set(x + dir, y + j * .6, B); } set(x + dir * 2, y, C); set(x + dir * 3, y, l.lut[45]); set(x - dir * 2, y + 1, B); set(x - dir * 3, y + 1, B);
+  } },
+  herd: { label: 'Guanaco herd', at: 9, ok: h => h > 6 && h < 18.4 && wx.storm < .5, len: 112, draw(layer, e, l, t) {
+    if (layer !== 'land') return; const C = l.lut;
+    for (let i = 5; i >= 0; i--) { const small = i === 3, v = W * .36 / 52, a = e - i * 8 - hash(i, 91) * 2, stop = clamp((a - 22 - hash(i, 92) * 5) / 14), p = a < 22 ? a : a - 14 * stop, x = Math.round(W + 9 - p * v), y = Math.round(H * .815 + i % 3 * 5), go = stop <= 0 || stop >= 1, f = Math.floor(t * 5 + i) % 2, eat = !go && Math.sin(t * .8 + i * 2) > -.2, P = (a, b, m) => set(x + a, y - b, C[m]); if (x < W * .69 || x > W + 10) continue;
+      const bh = small ? 3 : 5; for (let q = 0; q < (small ? 5 : 8); q++) { P(q, bh, 42); P(q, bh + 1, 42); P(q, bh - 1, 43); if (!small) P(q, bh + 2, 42); } for (const [q, d] of [[0, 0], [2, 1], [small ? 3 : 5, 1], [small ? 4 : 7, 0]]) for (let j = 0; j < bh - 1; j++) P(q + (go && j < 2 ? (f ^ d ? 1 : -1) * (j ? 0 : 1) : 0), j, j ? 42 : 44); P(small ? 5 : 8, bh, 42);
+      if (eat) { for (let j = 0; j < 4; j++) P(-1 - j * .7, bh - j, 42); P(-4, 1, 44); P(-3, 1, 42); } else { const nh = small ? 3 : 6; for (let j = 0; j < nh; j++) { P(-1, bh + 1 + j, 42); P(0, bh + 1 + j, j < 2 ? 42 : 43); } P(-2, bh + nh + 1, 44); P(-1, bh + nh + 1, 42); P(-3, bh + nh + 1, 44); P(0, bh + nh + 2, 42); } }
+  } },
+  fox: { label: 'Curious fox', at: 17.2, ok: h => (h > 5.4 && h < 9.5 || h > 16 && h < 22) && wx.storm < .5, len: 26, draw(layer, e, l, t) {
+    if (layer !== 'land') return; const mid = walk.cx(.52), y = Math.round(H * .885), p = e < 8 ? e / 8 : e < 15 ? 1 : 1 + (e - 15) / 9, x = Math.round(p <= 1 ? mix(W + 14, mid, p) : mix(mid, W * .2, p - 1)), go = e < 8 || e > 15, f = Math.floor(t * 9) % 2, C = l.lut, P = (a, b, m) => set(x + a, y - b, C[m]), look = !go && Math.sin(e * 1.3) > 0; if (e > 24) return;
+    const hop = go ? f : 0; for (let q = 0; q < 9; q++) for (let b = 4; b < 7; b++) if (!(q === 0 && b === 6)) P(q, b + hop, b === 4 && q > 1 && q < 7 ? 46 : 45); for (const [q, d] of [[1, 0], [2, 1], [7, 1], [8, 0]]) for (let b = 0; b < 4 + hop; b++) P(q + (go && b < 2 ? (f ^ d ? 1 : -1) : 0), b, b < 2 ? 44 : 45);
+    for (let q = 0; q < 7; q++) { const yy = 6 - q * .35 + hop + Math.sin(t * 3 + q * .5) * (go ? .4 : .8); for (let b = 0; b < (q < 1 ? 1 : 3); b++) P(9 + q, yy - b, q > 4 ? 46 : 45); }
+    if (look) { for (let a = -4; a < 1; a++) for (let b = 7; b < 11; b++) P(a, b, b === 7 && a > -4 && a < 0 ? 46 : 45); P(-4, 11, 44); P(0, 11, 44); P(-4, 12, 44); P(0, 12, 44); P(-3, 9, 44); P(-1, 9, 44); P(-2, 7, 44); } else { for (let a = -4; a < 1; a++) for (let b = 7; b < 10; b++) P(a, b + hop, b === 7 ? 46 : 45); P(-5, 7 + hop, 45); P(-6, 7 + hop, 44); P(-5, 8 + hop, 45); P(-1, 10 + hop, 45); P(-1, 11 + hop, 44); P(-3, 9 + hop, 44); }
+  } },
+  kayak: { label: 'Lone kayaker', at: 8, ok: calm, len: 95, draw(layer, e, l, t, s) {
+    if (layer !== 'lake') return; const dir = s.a < .5 ? 1 : -1, x = Math.round(dir > 0 ? mix(-16, W * .8, e / 95) : mix(W * .8, -16, e / 95)), y = Y0 + 19, C = l.lut, P = (a, b, m) => wset(x + a * dir, y - b, C[m]), st = Math.sin(t * 2.6), n = l.night;
+    for (let a = -9; a <= 9; a++) { P(a, 0, 49); if (Math.abs(a) < 8) P(a, 1, Math.abs(a) < 3 ? 44 : 49); } P(-10, 1, 49); P(10, 1, 49); for (let b = 2; b < 6; b++) for (let a = -1; a < 2; a++) P(a, b, 50); P(0, 6, 51); P(1, 6, 51); P(0, 7, 38); P(1, 7, 38);
+    for (let a = -8; a <= 8; a++) P(a, 4 + a * st * .42, Math.abs(a) > 6 ? 54 : 41); if (Math.abs(st) > .8) ring(x + (st > 0 ? -8 : 8) * dir, y + 1, 2, .6, l);
+    for (let j = 1; j < 9; j++) for (let a = -8; a <= 8; a++) if (Math.sin(j * 2 + t * 2 + a * .3) > -.1 && lake(x + a, y + j)) blend(x + a, y + j, l.rgb[j < 3 ? 49 : 50], .4 * (1 - j / 9)); for (let j = 2; j < 26; j++) for (const q of [-1, 1]) if (lake(x - dir * (9 + j), y + q * j * .16)) blend(x - dir * (9 + j), y + q * j * .16, l.sky[3], .4 * (1 - j / 26));
+    if (n > .1) { halo(x + 7 * dir, y - 3, 12, [255, 160, 70], .7 * n); set(x + 7 * dir, y - 3, pack([255, 240, 190])); for (let j = 1; j < 14; j++) if (Math.sin(j * 1.8 + t * 2.4) > -.3 && lake(x + 7 * dir, y + j)) add(x + 7 * dir + Math.sin(j + t * 2), y + j, [255, 160, 70], .7 * n * (1 - j / 14)); }
+  } },
+  trout: { label: 'Leaping trout', at: 10, ok: h => h > 6 && h < 19 && wx.fog < .5, len: 15, draw(layer, e, l, t, s) {
+    if (layer !== 'lake') return; for (let i = 0; i < 5; i++) { const a = e - i * 2.7; if (a < 0 || a > 3) continue; let x0 = W * (.16 + hash(i, s.a * 99 | 0) * .34), y0 = Y0 + 17 + hash(i, s.b * 99 | 0) * 12, dir = hash(i, 7) < .5 ? 1 : -1, q = a / .9;
+      if (q < 1) for (let j = 0; j < 7; j++) { const p = q - j * .035; if (p < 0) continue; const x = x0 + dir * p * 15, y = y0 - Math.sin(Math.PI * p) * 11; for (let b = 0; b < (j === 0 || j === 5 ? 1 : 2); b++) set(x, y + b, l.lut[b ? 52 : j === 6 ? 25 : 3]); if (j === 6) set(x, y - 1, l.lut[3]); }
+      ring(x0, y0, 1 + a * 5, .8 - a * .3, l); if (a > .8) { ring(x0 + dir * 15, y0, (a - .8) * 6, .9 - (a - .8) * .42, l); if (a < 1.4) for (let j = 0; j < 7; j++) set(x0 + dir * 15 + (j - 3) * (a - .7) * 3, y0 - Math.sin((a - .8) / .6 * 3.14) * (2 + j % 3 * 2), pack(l.sky[3])); } }
+  } },
+  avalanche: { label: 'Snow slide', at: 12, ok: h => h > 7.5 && h < 17.4 && dry(), len: 20, draw(layer, e, l) {
+    if (layer !== 'far') return; const c = [250, 252, 255].map((v, i) => v * Math.min(1, l.amb[i] * 1.02));
+    for (let i = 0; i < 230; i++) { const a = e - hash(i, 101) * 6.5; if (a < 0 || a > 9) continue; const fall = Math.min(1, a / 5.5), x = peak.x + 5 + fall * 17 + (hash(i, 102) - .5) * (4 + fall * 20) + a * .5, y = peak.y + 5 + fall * fall * 37 - Math.max(0, a - 3) * hash(i, 103) * 2.4, r = 1 + fall * 2.2 * hash(i, 104), v = .62 * (1 - a / 9); for (let q = -r; q <= r; q++) for (let w = -r; w <= r; w++) if (q * q + w * w <= r * r && y + w < Y0 - 5 && dith(x + q, y + w) < .8) blend(x + q, y + w, c, v); }
+  } },
+  balloon: { label: 'Hot-air balloon', at: 6.9, ok: h => (h > 6 && h < 9.5 || h > 16 && h < 19.4) && calm() && wx.cloud < .8, len: 110, draw(layer, e, l, t, s) {
+    if (layer !== 'far') return; const u = e / 110, x = Math.round(mix(-14, W + 14, s.a < .5 ? u : 1 - u)), y = Math.round(Y0 * (.6 - Math.sin(u * 3.14) * .34) + Math.sin(t * .3) * 1.5), burn = Math.sin(t * .9) > .55 ? 1 : 0, n = Math.max(l.night, l.low * .5);
+    for (let b = -10; b <= 11; b++) { const w = b < 2 ? Math.sqrt(Math.max(0, 1 - (b / 10.5) ** 2)) * 9.5 : 9.3 * (1 - ((b - 2) / 9.6) ** 1.5 * .8); for (let a = -Math.round(w); a <= w; a++) { const st = clamp(Math.floor((a / Math.max(1, w) + 1) * 3.49), 0, 6), c = l.rgb[[38, 54, 46, 38, 54, 46, 38][st]]; set(x + a, y + b, pack(mix3(c.map(v => v * (1.1 - .3 * (a / Math.max(1, w) + 1) * .5)), [255, 170, 70], burn * n * .5 * clamp((b + 8) / 18)))); } }
+    for (let b = 12; b < 15; b++) { set(x - 2, y + b, l.lut[44]); set(x + 2, y + b, l.lut[44]); } for (let b = 15; b < 18; b++) for (let a = -2; a < 3; a++) set(x + a, y + b, l.lut[b === 15 ? 33 : 32]); if (burn) { set(x, y + 13, pack([255, 240, 170])); set(x, y + 12, pack([255, 180, 70])); if (n > .1) halo(x, y + 8, 18, [255, 150, 60], .4 * n); }
+  } },
+  aurora: { label: 'Aurora', at: 22.5, ok: h => (h > 19.8 || h < 4.4) && seeSky(), len: 130, draw(layer, e, l, t) {
+    if (layer !== 'sky') return; const f = smooth(0, 16, e) * (1 - smooth(112, 130, e)); if (f < .02) return;
+    for (let r = 0; r < 3; r++) for (let x = 0; x < W; x++) { const u = x / W, w = noise(x / 46 + r * 20 + t * .05, 5) * 34 + Math.sin(x * .022 + r * 2.1 + t * .11) * 9, y1 = Y0 * (.72 - r * .15) - w * .8, hh = (24 + noise(x / 9 + t * .32 + r * 9, 8) * 32) * (1 - r * .16), a = f * smooth(.26, .72, noise(x / 30 - t * .07 + r * 40, 11)) * (.45 + .55 * noise(x / 3.4 + t * .55, r + 3)) * (.95 - r * .2); if (a < .05) continue;
+      for (let j = -3; j < hh; j++) { const y = y1 - j; if (y < 0 || y >= Y0) continue; const q = j / hh, v = a * (j < 0 ? (j + 4) / 4 : Math.pow(1 - q, 1.35)), z = Math.floor(v * 7 + dith(x, y | 0)) / 7; if (z > 0) add(x, y, q < .5 ? [44, 226, 130] : q < .75 ? [70, 170, 190] : [176, 70, 200], z * .8); } }
+  } },
+  meteors: { label: 'Meteor shower', at: 1, ok: h => (h > 20 || h < 4.4) && seeSky(), len: 45, draw(layer, e, l) {
+    if (layer !== 'sky') return; const rx = W * .5, ry = -Y0 * .15;
+    for (let i = 0; i < 90; i++) { const a = e - 1 - i * .46 - hash(i, 81) * .8, big = hash(i, 85) > .8, D = big ? 1.7 : 1.05; if (a < 0 || a > D) continue;
+      const an = .35 + hash(i, 82) * 2.5, r0 = 16 + hash(i, 83) * 60, q = r0 + a / D * (46 + hash(i, 84) * 46), v = Math.min(1, 1.5 * Math.sin(Math.PI * a / D)), n = big ? 44 : 25;
+      for (let j = 0; j < n; j++) { const x = rx + Math.cos(an) * (q - j), y = ry + Math.sin(an) * (q - j); if (y < Y0 && y >= 0) { blend(x, y, j < 3 ? [255, 255, 255] : big ? [150, 255, 214] : [176, 206, 255], v * (1 - j / n)); if (big && j < 14) blend(x, y + 1, [200, 255, 230], v * .6 * (1 - j / 14)); } } }
+  } },
+};
+let ev = null, nextEvent = 60 + Math.random() * 180, lastEvent = '';
+function start(name, t) { ev = { name, t, s: { a: Math.random(), b: Math.random(), c: Math.random() } }; lastEvent = name; }
+function surprises(h, t) {
+  if (ev && t - ev.t > EVENTS[ev.name].len / (ev.rate || 1)) { ev = null; nextEvent = t + wait(GAP.event, [2, 6]); }
+  if (!ev && t > nextEvent) { const pick = Object.keys(EVENTS).filter(n => n !== lastEvent && EVENTS[n].ok(h)); if (pick.length) { start(pick[Math.random() * pick.length | 0], t); if (mode === 'play') ev.rate = Math.max(1, EVENTS[ev.name].len / 14); } }
+}
+const show = (layer, l, t) => { if (ev) EVENTS[ev.name].draw(layer, (t - ev.t) * (ev.rate || 1), l, t, ev.s); };
+
+/* ---------- one frame ---------- */
+let meteor = null, nextMeteor = 6, lastT = 0, blow = 0, bolt = null, nextBolt = 4, sig = '', slow = 0, eco = false, lowPower = false;
+function draw(h, t) {
+  const dt = clamp(t - lastT, 0, .3); lastT = t; blow += dt * (.35 + wx.wind * 3.2);          // distance the wind has carried things
+  const key = KEYS.map(k => Math.round(wx[k] * 26)).join() + Math.round(wx.ground * 20);
+  if (!L || Math.abs(h - cachedH) > 1 / 720 || cachedH < 0 || key !== sig) { L = light(h); cachedH = h; sig = key; }
+  const l = L, lut = l.lut, few = eco || lowPower ? .45 : 1; buf.set(sky); surprises(h, t);
+
+  if (l.star > .02) {
+    const drift = h / 24 * P;
+    for (const s of stars) { const y = Math.floor((s.y + drift) % P); if (y >= Y0 - 2 || l.moon > .1 && (s.x - l.moonX) ** 2 + (y - l.moonY) ** 2 < 100) continue; const tw = .5 + .5 * Math.sin(t * s.s + s.p), a = l.star * [.32 + .3 * tw, .55 + .45 * tw, 1][s.m]; blend(s.x, y, s.c, a);
+      if (s.m === 2) { const b = a * (.2 + .5 * tw); blend(s.x + 1, y, s.c, b); blend(s.x - 1, y, s.c, b); blend(s.x, y + 1, s.c, b); blend(s.x, y - 1, s.c, b); if (tw > .8) for (const q of [-2, 2]) { blend(s.x + q, y, s.c, a * .25); blend(s.x, y + q, s.c, a * .25); } } }
+    if (!meteor && t > nextMeteor && l.star > .6) { const dir = Math.random() < .5 ? -1 : 1; meteor = { t, x: W * (.3 + Math.random() * .5), y: Y0 * (.06 + Math.random() * .2), vx: dir * (75 + Math.random() * 50), vy: 22 + Math.random() * 20 }; }
+    if (meteor) { const a = t - meteor.t; if (a > .95) { meteor = null; nextMeteor = t + (mode === 'play' ? 1.5 + Math.random() * 3 : 60 + Math.random() * 180); } else { const v = Math.sin(Math.PI * clamp(a / .95)), hx = meteor.x + meteor.vx * a, hy = meteor.y + meteor.vy * a, n = 26, q = Math.hypot(meteor.vx, meteor.vy); for (let i = n; i >= 0; i--) { const y = hy - meteor.vy / q * i; if (y < Y0) blend(hx - meteor.vx / q * i, y, i < 3 ? [255, 255, 255] : [170, 205, 255], v * (1 - i / n) ** 1.4); } } }
+  } else meteor = null;
+  show('sky', l, t);
+  for (const c of clouds) { const a = l.cloudA * smooth(c.need - .1, c.need + .08, wx.cloud + .06) * (1 - .55 * smooth(.7, 1, wx.cloud)) * (1 - wx.fog * .7); if (a < .04) continue; const x0 = Math.floor((c.x + blow * c.v) % (W + 100)) - 95; for (let y = 0; y < c.hh; y++) if (c.y + y >= 0) for (let x = 0; x < c.w; x++) { const s = c.a[y * c.w + x]; if (s) blend(x0 + x, c.y + y, l.cloud[s - 1], a); } }
+  // lightning behind the peaks: soft, seconds apart
+  if (wx.storm > .4) { if (!bolt && t > nextBolt) bolt = { t, x: W * (.1 + Math.random() * .8), s: Math.random() * 99 | 0 }; if (bolt) { const a = t - bolt.t, v = Math.exp(-a * 4.5) * wx.storm; if (a > .9) { bolt = null; nextBolt = t + 3.5 + Math.random() * 9; } else { halo(bolt.x, Y0 * .32, 80, [150, 162, 230], .62 * v, .6, Y0 - 1); if (a < .3) { let x = bolt.x; const c = pack([240, 243, 255]); for (let y = Math.round(Y0 * .14); y < Y0; y++) { x += (hash(y, bolt.s) - .5) * 3.6; set(x, y, c); add(x + 1, y, [140, 150, 240], .6); add(x - 1, y, [140, 150, 240], .6); if (y % 19 === 7) { let q = x; for (let j = 0; j < 12; j++) { q += (hash(j, y + bolt.s) - .2) * 2.6 * (y & 1 ? 1 : -1); if (y + j < Y0) blend(q, y + j, [220, 226, 255], .7 - j * .05); } } } } } } } else bolt = null;
+
+  for (let i = 0, n = Y0 * W; i < n; i++) if (front[i]) buf[i] = front[i];
+  show('far', l, t);
+  // cabin: smoke by day, windows after dark or in heavy weather
+  const cx = cabin.x, cy = cabin.y, lampOn = clamp(l.dim * 1.15);
+  if (wx.fog < .7) for (let j = 0; j < 22; j++) blend(cx + 9 + Math.sin(j * .3 - t * .8) * j * .08 + j * (.15 + wx.wind * 1.4), cy - 11 - j * (1 - wx.wind * .6), mix3(l.sky[3], l.amb.map(v => v * 235), .55), .5 * (1 - j / 22) * (dith(j, 1) < .8 ? 1 : .4));
+  if (lampOn > .03) { const v = lampOn * (1 - wx.fog * .35); halo(cx + 5, cy - 2, 13, [255, 140, 50], .42 * v, .8, Y0 + 1); for (const [a, b] of cabin.lights) { const c = pack(mix3(l.rgb[40], [255, 220, 130], v)); set(cx + a, cy - b, c); } }
+
+  // lake: a mirror of whatever is above it, broken up by the wind
+  const up = l.sun ? clamp((Y0 - 4 - l.sunY) / 10) * l.clear : 0, lx = up > .02 ? l.sunX : l.moonX, lit = up > .02 ? up * (.35 + .65 * l.low) : l.moon * .75, lc = up > .02 ? mix3(l.coreC, l.sunC, .25) : [222, 230, 248], w0 = wx.wind, chop = .5 + w0 * 3.2, hiC = l.sky[3], glass = clamp(.2 + w0 * .3 + wx.rain * .2 + wx.snow * .15), T = l.tint, fogC = l.fogC, flat = clamp(l.murk * .75);
+  for (let y = Y0; y < H; y++) {
+    const dz = y - Y0, row = y * W, len = 1 + dz * .1, s1 = .3 / len, s2 = .17 / len, hw = (4 + dz * .5) * (1 + l.low * .6), wob = Math.sin(y * 1.9 + t * (1 + w0)) * chop * (.5 + dz * .05), dark = 1 - .1 * dz / (H * .25), tq = clamp(glass + dz * .004), fq = Math.max(0, flat * (1 - dz / 55)); let any = false;
+    for (let x = 0; x < W; x++) {
+      const f = front[row + x]; if (f) { buf[row + x] = f; continue; } any = true;
+      const mr = mirror[row + x], sy = mr >= 0 ? mr : Math.max(0, Y0 - 1 - Math.round(dz * 1.35)), wx1 = wob + Math.sin(x * .11 + y * .9 + t * .8) * chop * .5, sx = clamp(Math.round(x + (mr >= 0 ? wx1 * .5 : wx1)), 0, W - 1), p = buf[sy * W + sx] || front[sy * W + sx];
+      let r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255; r = (r + (T[0] - r) * tq) * dark; g = (g + (T[1] - g) * tq) * dark; b = (b + (T[2] - b) * tq) * dark;
+      const w = Math.sin(x * s1 + y * 2.1 + t * (.7 + w0)) + Math.sin(x * s2 - t * (.5 + w0) + y * 3.7);
+      if (w > 1.5 - w0 * .45) { const q = .2 + w0 * .2; r += (hiC[0] - r) * q; g += (hiC[1] - g) * q; b += (hiC[2] - b) * q; } else if (w < -1.5 + w0 * .4) { r *= .87; g *= .89; b *= .92; }
+      if (w0 > .55 && w > 1.72 && hash(x >> 1, y + (t * 1.5 | 0) * 17) < (w0 - .5) * .55) { const q = .7; r += (l.amb[0] * 250 - r) * q; g += (l.amb[1] * 252 - g) * q; b += (l.amb[2] * 255 - b) * q; }
+      if (lit > .03) { const q = Math.abs(x - lx + Math.sin(y * 1.3 + t) * 1.5) / hw; if (q < 1.7) { const e = Math.sin(x * s1 * 1.6 + y * 2.6 + t * 1.5) + Math.sin(x * s2 - t + y * 4.1) * .8 - q * 1.9 + .7 * lit; if (e > 0) { const a = (q < .7 ? .92 : .48) * lit; r += (lc[0] - r) * a; g += (lc[1] - g) * a; b += (lc[2] - b) * a; } } }
+      if (fq > .02) { r += (fogC[0] - r) * fq; g += (fogC[1] - g) * fq; b += (fogC[2] - b) * fq; }
+      buf[row + x] = (255 << 24 | Math.min(255, b) << 16 | Math.min(255, g) << 8 | Math.min(255, r)) >>> 0;
+    }
+    if (!any && y > H * .8) { for (let i = row; i < buf.length; i++) buf[i] = front[i]; break; }
+  }
+  if (lampOn > .03) for (const a of [2, 8]) for (let j = 3; j < 20; j++) if (Math.sin(j * 1.8 + t * 2 + a) > -.35) { const x = cx + a + Math.sin(j * .9 + t * 1.4 + a) * j * .08, q = lampOn * (1 - j / 20) * .62 * (1 - wx.fog * .5); if (lake(x, Y0 + j)) { add(x, Y0 + j, [255, 160, 64], q); add(x + 1, Y0 + j, [255, 160, 64], q * .6); } }
+  show('lake', l, t);
+
+  // grass, leaning with the wind
+  const G = wx.ground; for (const o of tufts) { const n = Math.round(o.l), gust = Math.sin(blow * 1.3 - o.p * 2) * (.4 + w0 * 1.3) + Math.sin(blow * 2.6 - o.p * 3) * .4 * w0; for (let q = 0; q < 5; q++) { const lean = (q - 2) * .28 + w0 * .75 + gust * .3, m = n * (1 - Math.abs(q - 2) * .13); for (let j = 0; j < m; j++) { const u = j / m; set(o.x + (q - 2) + lean * m * u * u, o.y - j * (1 - w0 * .22 * u), lut[u > .72 && G > .5 ? 1 : 7 + (q & 1) + (u > .55 ? 1 : 0)]); } } }
+  // lamps
+  if (lampOn > .03) for (const p of lamps) { const fl = .93 + .07 * Math.sin(t * 5 + p.x), v = lampOn * fl, y = p.y - p.h, R = [7, 12, 24][p.b]; halo(p.x, y, R * (1 + wx.fog * .5), [255, 160, 66], .5 * v); halo(p.x - R * .3, p.y, R * 1.15, [255, 138, 50], .34 * v, .36); for (let a = 0; a <= p.b; a++) for (let b = 0; b <= p.b; b++) set(p.x + a - (p.b >> 1), y - b, pack(mix3([70, 60, 50], b === p.b && p.b ? [255, 196, 100] : [255, 240, 180], v))); } else for (const p of lamps) for (let a = 0; a <= p.b; a++) for (let b = 0; b <= p.b; b++) set(p.x + a - (p.b >> 1), p.y - p.h - b, lut[b === p.b ? 41 : 30]);
+  show('land', l, t);
+
+  // drifting banks of mist
+  const mist = clamp(wx.fog * 1.05 + wx.rain * .22 + l.dawn * .3 * (1 - w0) * (1 - wx.fog)); if (mist > .04) for (let y = Math.round(Y0 - 20 - wx.fog * 26); y < H * (.74 + wx.fog * .16); y++) for (let x = 0; x < W; x++) { const e = 1 - Math.abs(y - Y0 - 3) / (24 + wx.fog * 40); if (e <= 0) continue; const a = Math.floor(clamp(noise(x / 40 - blow * .1 + y * .03, y / 9 + 3) * 1.7 - .5) * e * mist * 6 + dith(x, y)) / 6; if (a > 0) blend(x, y, fogC, a * .72); }
+  // rain
+  if (wx.rain > .02) { const n = W * 1.05 * wx.rain * few, sl = .1 + w0 * .75, c = mix3([206, 220, 236], l.sky[2], .25).map(v => v * (1 - l.night * .35)), len = 4 + wx.rain * 4; for (let i = 0; i < n; i++) { const v = 170 + hash(i, 231) * 80, q = hash(i, 232) * (H + 20) + t * v, y = q % (H + 20) - 10, lap = Math.floor(q / (H + 20)), x = (hash(i, lap % 97 + 233) * (W + 60) + y * sl) % (W + 60) - 30; for (let j = 0; j < len; j++) blend(x + j * sl, y + j, c, .4); }
+    for (let i = 0; i < n * .7; i++) { const q = Math.floor(t * 6 + hash(i, 241) * 6), x = hash(i, q % 991) * W | 0, y = Y0 + hash(q % 997, i) * (H - Y0) | 0, on = lake(x, y); blend(x, y, c, on ? .6 : .4); if (on) { blend(x + 1, y, c, .35); blend(x - 1, y, c, .35); } } }
+  // snow
+  if (wx.snow > .02) { const n = W * 1.5 * wx.snow * few, c = [248, 251, 255].map((v, i) => v * Math.min(1, l.amb[i] * .62 + .42)); for (let i = 0; i < n; i++) { const z = hash(i, 251), v = 9 + z * 17, q = hash(i, 252) * (H + 8) + t * v, y = q % (H + 8) - 4, lap = Math.floor(q / (H + 8)), x = ((hash(i, lap % 97 + 253) * (W + 40) + blow * (5 + z * 8) + Math.sin(t * (.6 + z) + i) * 3) % (W + 40)) - 20, a = .5 + z * .45; blend(x, y, c, a); if (z > .72) { blend(x + 1, y, c, a); blend(x, y + 1, c, a * .8); blend(x + 1, y + 1, c, a * .7); } } }
+  ctx.putImageData(img, 0, 0);
+}
+
+/* ---------- clock and controls ---------- */
+const $ = id => document.getElementById(id);
+let mode = 'live', at = 0, anim = 0, last = performance.now(), timer = 0, dayLen = 60;
+const nowH = () => { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; };
+function phaseName(h) { const s = solar(h); return s < 4.6 ? 'Night' : s < 5.8 ? 'First light' : s < 7 ? 'Sunrise' : s < 11 ? 'Morning' : s < 14 ? 'Midday' : s < 16.8 ? 'Afternoon' : s < 17.7 ? 'Golden hour' : s < 18.3 ? 'Sunset' : s < 19.6 ? 'Dusk' : 'Night'; }
+function ui() {
+  if ($('bar').hidden) return;
+  if ($('wxText').textContent !== WX.text) $('wxText').textContent = WX.text; if ($('wxsel').value !== WX.choice) $('wxsel').value = WX.choice;
+  const m = Math.floor(at * 60) % 1440, txt = String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  if ($('hh').textContent !== txt) { $('hh').textContent = txt; $('phase').textContent = phaseName(at); $('seek').value = m; $('seek').setAttribute('aria-valuetext', txt + ', ' + phaseName(at)); }
+  $('play').textContent = mode === 'play' ? 'Pause' : 'Play'; $('live').setAttribute('aria-pressed', mode === 'live');
+}
+let sunKey = '';
+const hm = v => { const m = Math.round(v * 60) % 1440; return String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+function updateSun() {                                          // reruns when the date or place changes
+  const d = new Date(), key = d.toDateString() + d.getTimezoneOffset() + CFG.lat + ',' + CFG.lon;
+  if (key === sunKey) return; sunKey = key;
+  const p = place(), s = sunTimes(d, p.lat, p.lon); CFG.sunrise = s.sunrise; CFG.sunset = s.sunset;
+  const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  $('sunText').textContent = s.polar ? `${day}: the sun ${s.polar === 'day' ? 'never sets' : 'never rises'} today, ${p.name}` : `${day}: sunrise ${hm(s.sunrise)}, sunset ${hm(s.sunset)}, ${p.name}`;
+  cachedH = -1; $('hh').textContent = ''; paintTrack();
+}
+function setPlace(lat, lon) {
+  CFG.lat = lat; CFG.lon = lon;
+  try { lat === null ? localStorage.removeItem('mountain-loc') : localStorage.setItem('mountain-loc', lat + ',' + lon); } catch (e) {}
+  tick();
+}
+$('where').onclick = () => { const f = $('loc'); f.hidden = !f.hidden; $('where').setAttribute('aria-expanded', !f.hidden); if (!f.hidden) $('lat').focus(); };
+$('loc').onsubmit = e => { e.preventDefault(); setPlace(+$('lat').value, +$('lon').value); $('where').click(); };
+$('auto').onclick = () => { setPlace(null, null); $('where').click(); };
+try { const v = (localStorage.getItem('mountain-loc') || '').split(',').map(Number); if (v.length === 2 && v.every(Number.isFinite)) { [CFG.lat, CFG.lon] = v; $('lat').value = v[0]; $('lon').value = v[1]; } } catch (e) {}
+
+$('wxsel').innerHTML = '<option value="auto">Automatic weather</option>' + FIXED.map(k => `<option value="${k}">${PRESET[k].label}</option>`).join('');
+$('wxsel').onchange = e => { WX.choice = e.target.value; store.set('choice', WX.choice); hurry(); tick(); };
+{ const c = store.get('choice'); if (PRESET[c]) WX.choice = c; }
+
+function tick() {
+  clearTimeout(timer); updateSun();
+  const began = performance.now();
+  const n = performance.now(), dt = Math.min(.25, (n - last) / 1000); last = n; anim += dt;
+  if (mode === 'live') at = nowH(); else if (mode === 'play') { at += dt * 24 / dayLen; if (at >= 24) { at -= 24; WX.skip++; } }   // each lap is the next day, with its own weather
+  weather(dt, at, !L); draw(solar(at), anim); ui();
+  if (mode === 'live') { slow = slow * .96 + (performance.now() - began) * .04; if (slow > 38) eco = true; else if (slow < 14) eco = false; }   // an older computer gets fewer frames and flakes
+  if (!document.hidden) timer = setTimeout(tick, 1000 / (mode === 'play' ? CFG.fpsPlay : eco || lowPower ? 8 : CFG.fpsLive));
+}
+function setMode(m) { mode = m; if (m === 'play') { nextMeteor = Math.min(nextMeteor, anim + 1); nextEvent = Math.min(nextEvent, anim + 2); if (ev) ev = null; } last = performance.now(); tick(); }
+$('play').onclick = () => setMode(mode === 'play' ? 'hold' : 'play');
+$('live').onclick = () => { WX.skip = 0; hurry(); setMode('live'); settle(); };
+$('len').onchange = e => { dayLen = +e.target.value; };
+$('seek').oninput = e => { at = e.target.value / 60; if (mode === 'live') mode = 'hold'; hurry(); settle(); tick(); };
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') $('bar').hidden = !$('bar').hidden;
+  else if (e.key === ' ' && (e.target === document.body || e.target === $('seek'))) { e.preventDefault(); $('play').click(); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); tick(); } else clearTimeout(timer); });
+let rs; addEventListener('resize', () => { clearTimeout(rs); rs = setTimeout(() => { build(); L = null; tick(); }, 120); });
+$('show').insertAdjacentHTML('beforeend', Object.keys(EVENTS).map(n => `<option value="${n}">${EVENTS[n].label}</option>`).join(''));
+const settle = () => { if (ev && !EVENTS[ev.name].ok(solar(at))) { ev = null; nextEvent = anim + wait(GAP.event, [2, 6]); } };
+function toSolar(target) { let best = 0, d = 99; for (let m = 0; m < 1440; m += 2) { const q = Math.abs(solar(m / 60) - target); if (q < d) { d = q; best = m / 60; } } return best; }
+$('show').onchange = e => {                                      // jump to a fitting hour if needed, then play it at real speed
+  const n = e.target.value; e.target.value = ''; if (!n) return;
+  if (!EVENTS[n].ok(solar(at))) { at = toSolar(EVENTS[n].at); mode = 'hold'; } else if (mode === 'play') mode = 'hold';
+  start(n, anim); tick();
+};
+function paintTrack() {                                         // the track is the day's own horizon
+  const s = []; for (let i = 0; i <= 48; i++) { const k = keys(solar(i / 2 % 24)); s.push(`rgb(${mix3(k[3], k[4], .4).map(Math.round)}) ${(i / 48 * 100).toFixed(1)}%`); }
+  $('seek').style.setProperty('--day', `linear-gradient(90deg,${s})`);
+}
+
+/* ---------- Lively Wallpaper settings (LivelyProperties.json) ---------- */
+const lively = { on: false, lat: 0, lon: 0 };
+function livelyPropertyListener(name, val) {
+  const on = val === true || val === 'true';
+  if (name === 'showBar') { $('bar').hidden = !on; $('bar').style.bottom = '68px'; if (!on) setMode('live'); }
+  if (name === 'manual') lively.on = val === true || val === 'true';
+  if (name === 'latitude') lively.lat = +val;
+  if (name === 'longitude') lively.lon = +val;
+  if (name === 'weather') { WX.choice = ['auto', ...FIXED][+val] || 'auto'; hurry(); }
+  if (name === 'lowPower') lowPower = on;
+  if (name === 'manual' || name === 'latitude' || name === 'longitude') { CFG.lat = lively.on ? lively.lat : null; CFG.lon = lively.on ? lively.lon : null; tick(); }
+}
+
+build(); tick();
+</script>
+</body>
+</html>

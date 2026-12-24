@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pixel beach wallpaper</title>
+<meta name="description" content="A pixel art live wallpaper of a tropical beach facing the open sea, following the local clock, date and real sunset times. Coconut palms, coral shallows, a lighthouse with a turning beam and a campfire at night, plus rare surprises such as a breaching whale, a glowing tide and turtle hatchlings. A play bar runs or scrubs the whole 24 hours. Also: day and night cycle, animated desktop background, Lively Wallpaper.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a1030;color:#fff;font:15px/1.3 system-ui,"Segoe UI",sans-serif}
+#c{position:fixed;left:0;top:0;image-rendering:pixelated;display:block}
+#bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:min(860px,calc(100% - 24px));display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px;background:#0d1230e6;border:2px solid #ffffff2e}
+#bar[hidden]{display:none}
+#bar button,#bar select{height:44px;border:2px solid #ffffff40;background:#1d2654;color:#fff;font:600 16px system-ui,"Segoe UI",sans-serif;padding:0 14px;border-radius:0;cursor:pointer}
+#bar button:hover,#bar select:hover{background:#2c3877}
+#bar :focus-visible{outline:3px solid #ffd27a;outline-offset:2px}
+#play{min-width:92px;background:#ffd27a!important;color:#1a1433!important;border-color:#ffd27a!important}
+#live[aria-pressed=true]{background:#fff;color:#1a1433}
+#clock{min-width:104px;font-variant-numeric:tabular-nums}
+#clock b{display:block;font-size:20px;line-height:1.1}
+#clock span{font-size:13px;color:#ccd3f5}
+#seek{flex:1 1 220px;min-width:0;height:44px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+#seek::-webkit-slider-runnable-track{height:18px;background:var(--day);border:2px solid #ffffff55}
+#seek::-moz-range-track{height:14px;background:var(--day);border:2px solid #ffffff55}
+#seek::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:30px;margin-top:-8px;background:#fff;border:2px solid #1a1433;border-radius:0}
+#seek::-moz-range-thumb{width:8px;height:28px;background:#fff;border:2px solid #1a1433;border-radius:0}
+#sun{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;font-size:14px;color:#ccd3f5;font-variant-numeric:tabular-nums}
+#bar #show{height:36px;font-size:14px;padding:0 8px;margin-left:auto}
+#bar #where{background:none;border:0;padding:0;font-size:14px;text-decoration:underline;height:32px}
+#loc{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+#loc[hidden]{display:none}
+#loc label{font-size:13px;color:#ccd3f5;flex:1 1 120px}
+#loc input{display:block;width:100%;height:44px;margin-top:3px;border:2px solid #ffffff40;background:#080c24;color:#fff;font:16px system-ui,"Segoe UI",sans-serif;padding:0 10px;border-radius:0}
+@media(max-width:640px){#seek{order:-1;flex-basis:100%}#clock{flex:1}}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Pixel art tropical beach with palms and a lighthouse that changes with the time of day"></canvas>
+<div id="bar" role="group" aria-label="Day playback">
+  <button id="play" type="button">Play</button>
+  <div id="clock"><b id="hh">00:00</b><span id="phase">Night</span></div>
+  <input id="seek" type="range" min="0" max="1439" step="1" value="0" aria-label="Time of day">
+  <select id="len" aria-label="Playback length of one day">
+    <option value="30">Day in 30 s</option>
+    <option value="60" selected>Day in 1 min</option>
+    <option value="180">Day in 3 min</option>
+  </select>
+  <button id="live" type="button" aria-pressed="true" title="Follow the system clock">Live</button>
+  <div id="sun"><span id="sunText"></span><select id="show" aria-label="Preview a surprise"><option value="">Preview a surprise</option></select><button id="where" type="button" aria-expanded="false" aria-controls="loc">Change location</button></div>
+  <form id="loc" hidden>
+    <label>Latitude <input id="lat" type="number" min="-90" max="90" step="any" placeholder="51.5" required></label>
+    <label>Longitude <input id="lon" type="number" min="-180" max="180" step="any" placeholder="-0.1" required></label>
+    <button type="submit">Use this</button><button id="auto" type="button">Use time zone</button>
+  </form>
+</div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------
+   Pixel beach. The view faces WEST: the sun sets into the sea, and
+   rises behind the viewer. Everything is drawn into one tiny pixel
+   buffer (about 320x180) that the browser scales up.
+   ------------------------------------------------------------------ */
+const CFG = { sunrise: 6, sunset: 18, lat: null, lon: null, fpsLive: 12, fpsPlay: 24 };
+
+/* ---------- small helpers ---------- */
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => { v = clamp((v - a) / (b - a)); return v * v * (3 - 2 * v); };
+const hex = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+const mix3 = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+const pack = c => (255 << 24 | clamp(c[2], 0, 255) << 16 | clamp(c[1], 0, 255) << 8 | clamp(c[0], 0, 255)) >>> 0;
+const hash = (x, y) => { let n = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) | 0; n = Math.imul(n ^ n >>> 13, 1274126177); return ((n ^ n >>> 16) >>> 0) / 4294967296; };
+function noise(x, y, py = 1e9) {               // value noise, repeats every py rows
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(0, 1, x - xi), v = smooth(0, 1, y - yi);
+  const a = yi % py, b = (yi + 1) % py;
+  return mix(mix(hash(xi, a), hash(xi + 1, a), u), mix(hash(xi, b), hash(xi + 1, b), u), v);
+}
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + .5) / 16);
+const dith = (x, y) => BAYER[(y & 3) << 2 | x & 3];
+
+/* ---------- the day, as colour keyframes ----------
+   hour, 4 sky stops (zenith to horizon), far sea, near sea, light on
+   the land, lit cloud, shaded cloud, high-cloud cover, star strength */
+const K = [
+  [0,    '#050817','#0a1130','#14204f','#20386a', '#0e1d42','#124463', [.23,.28,.47], '#2b3866','#141d42', .12, 1],
+  [4.5,  '#070b20','#0d153c','#1a285a','#2c4076', '#13234c','#164a68', [.27,.32,.52], '#36447a','#1a244e', .3, .95],
+  [5.3,  '#151d4e','#343a80','#7a5c9c','#9a80b0', '#3a4580','#356488', [.42,.42,.62], '#c07ab4','#46407c', .8, .4],
+  [6,    '#3a62ae','#8a92cc','#ffa6ba','#a79ccc', '#8694c6','#62aabc', [.98,.72,.64], '#ffc6b4','#a886b4', .95, .02],
+  [6.6,  '#4a8ed4','#93bfe8','#ffd2c8','#f3c6c4', '#6ba4cc','#5cc4c0', [1.06,.86,.70], '#fff0d8','#dcb2bc', .8, 0],
+  [7.8,  '#3089dc','#66b4ee','#a9def4','#dcf3f4', '#2a90c8','#46d2c4', [1.02,.97,.88], '#ffffff','#c0daee', .4, 0],
+  [13,   '#1874d4','#42a2ec','#8ad4f6','#c6f0fa', '#1478be','#38dccc', [1,1,1], '#ffffff','#b6d8f2', .3, 0],
+  [15.8, '#2a7ccc','#64aee2','#b4dcea','#f9e6bc', '#2c84b6','#44c6b8', [1,.94,.82], '#fffaf0','#c4d2e2', .5, 0],
+  [17,   '#3a68b4','#8e8cc0','#fcb888','#ffd36e', '#8a88a4','#4a9ca6', [1,.74,.52], '#ffe0a0','#c87c88', .9, 0],
+  [17.7, '#2e3a8c','#8c4aa4','#ff6a7c','#ffbc4c', '#c46a74','#5a5a94', [.74,.45,.46], '#ffa66a','#93408a', 1, .02],
+  [18.1, '#242c76','#74389a','#f84f78','#ff8f3c', '#a24e70','#46407c', [.55,.35,.44], '#ff7c62','#6a2e7c', 1, .08],
+  [18.7, '#121a52','#3c2a72','#a83c7c','#ee6a54', '#5c3468','#2a3460', [.37,.28,.44], '#d8508a','#352258', .8, .4],
+  [19.5, '#080c2c','#171a48','#342c66','#5a3f78', '#24285a','#182f58', [.27,.28,.47], '#4a3a72','#1c1a48', .3, .9],
+  [20.4, '#050817','#0a1130','#14204f','#20386a', '#0e1d42','#124463', [.23,.28,.47], '#2b3866','#141d42', .12, 1],
+  [24,   '#050817','#0a1130','#14204f','#20386a', '#0e1d42','#124463', [.23,.28,.47], '#2b3866','#141d42', .12, 1]
+].map(k => k.map(v => typeof v === 'string' ? hex(v) : v));
+function keys(h) {
+  let i = 0; while (i < K.length - 2 && h >= K[i + 1][0]) i++;
+  const a = K[i], b = K[i + 1], t = clamp((h - a[0]) / (b[0] - a[0]));
+  return a.map((v, j) => Array.isArray(v) ? mix3(v, b[j], t) : mix(v, b[j], t));
+}
+// Fit the real day onto the keyframes, where sunrise is 6 and sunset is 18.
+// The 90 minutes either side of each run at true speed; only the middle of
+// the day and of the night stretch, so dusk lasts the same in any season.
+function solar(h) {
+  const { sunrise: r, sunset: s } = CFG, day = (s - r + 24) % 24, x = (h - r + 24) % 24;
+  const fit = (v, len) => len < 3.6 ? v / len * 12 : v < 1.5 ? v : v > len - 1.5 ? 12 - (len - v) : 1.5 + (v - 1.5) / (len - 3) * 9;
+  return x <= day ? 6 + fit(x, day) : (18 + fit(x - day, 24 - day)) % 24;
+}
+
+/* ---------- real sunrise and sunset, worked out offline ----------
+   Position: typed coordinates, or else the main city of the computer's
+   time zone (IANA table: name, latitude, longitude).               */
+const ZONES = "Africa/Abidjan,5.3,-4 Africa/Accra,5.5,-0.2 Africa/Addis_Ababa,9,38.7 Africa/Algiers,36.8,3 Africa/Asmara,15.3,38.9 Africa/Asmera,15.3,38.9 Africa/Bamako,12.7,-8 Africa/Bangui,4.4,18.6 Africa/Banjul,13.5,-16.6 Africa/Bissau,11.8,-15.6 Africa/Blantyre,-15.8,35 Africa/Brazzaville,-4.3,15.3 Africa/Bujumbura,-3.4,29.4 Africa/Cairo,30.1,31.2 Africa/Casablanca,33.6,-7.6 Africa/Ceuta,35.9,-5.3 Africa/Conakry,9.5,-13.7 Africa/Dakar,14.7,-17.4 Africa/Dar_es_Salaam,-6.8,39.3 Africa/Djibouti,11.6,43.1 Africa/Douala,4,9.7 Africa/El_Aaiun,27.1,-13.2 Africa/Freetown,8.5,-13.2 Africa/Gaborone,-24.6,25.9 Africa/Harare,-17.8,31.1 Africa/Johannesburg,-26.2,28 Africa/Juba,4.8,31.6 Africa/Kampala,0.3,32.4 Africa/Khartoum,15.6,32.5 Africa/Kigali,-1.9,30.1 Africa/Kinshasa,-4.3,15.3 Africa/Lagos,6.5,3.4 Africa/Libreville,0.4,9.4 Africa/Lome,6.1,1.2 Africa/Luanda,-8.8,13.2 Africa/Lubumbashi,-11.7,27.5 Africa/Lusaka,-15.4,28.3 Africa/Malabo,3.8,8.8 Africa/Maputo,-26,32.6 Africa/Maseru,-29.5,27.5 Africa/Mbabane,-26.3,31.1 Africa/Mogadishu,2.1,45.4 Africa/Monrovia,6.3,-10.8 Africa/Nairobi,-1.3,36.8 Africa/Ndjamena,12.1,15.1 Africa/Niamey,13.5,2.1 Africa/Nouakchott,18.1,-15.9 Africa/Ouagadougou,12.4,-1.5 Africa/Porto-Novo,6.5,2.6 Africa/Sao_Tome,0.3,6.7 Africa/Timbuktu,12.7,-8 Africa/Tripoli,32.9,13.2 Africa/Tunis,36.8,10.2 Africa/Windhoek,-22.6,17.1 America/Adak,51.9,-176.7 America/Anchorage,61.2,-149.9 America/Anguilla,18.2,-63.1 America/Antigua,17.1,-61.8 America/Araguaina,-7.2,-48.2 America/Argentina/Buenos_Aires,-34.6,-58.5 America/Argentina/Catamarca,-28.5,-65.8 America/Argentina/ComodRivadavia,-28.5,-65.8 America/Argentina/Cordoba,-31.4,-64.2 America/Argentina/Jujuy,-24.2,-65.3 America/Argentina/La_Rioja,-29.4,-66.8 America/Argentina/Mendoza,-32.9,-68.8 America/Argentina/Rio_Gallegos,-51.6,-69.2 America/Argentina/Salta,-24.8,-65.4 America/Argentina/San_Juan,-31.5,-68.5 America/Argentina/San_Luis,-33.3,-66.3 America/Argentina/Tucuman,-26.8,-65.2 America/Argentina/Ushuaia,-54.8,-68.3 America/Aruba,12.5,-70 America/Asuncion,-25.3,-57.7 America/Atikokan,48.8,-91.6 America/Atka,51.9,-176.7 America/Bahia,-13,-38.5 America/Bahia_Banderas,20.8,-105.2 America/Barbados,13.1,-59.6 America/Belem,-1.4,-48.5 America/Belize,17.5,-88.2 America/Blanc-Sablon,51.4,-57.1 America/Boa_Vista,2.8,-60.7 America/Bogota,4.6,-74.1 America/Boise,43.6,-116.2 America/Buenos_Aires,-34.6,-58.5 America/Cambridge_Bay,69.1,-105 America/Campo_Grande,-20.4,-54.6 America/Cancun,21.1,-86.8 America/Caracas,10.5,-66.9 America/Catamarca,-28.5,-65.8 America/Cayenne,4.9,-52.3 America/Cayman,19.3,-81.4 America/Chicago,41.9,-87.7 America/Chihuahua,28.6,-106.1 America/Ciudad_Juarez,31.7,-106.5 America/Coral_Harbour,48.8,-91.6 America/Cordoba,-31.4,-64.2 America/Costa_Rica,9.9,-84.1 America/Coyhaique,-45.6,-72.1 America/Creston,49.1,-116.5 America/Cuiaba,-15.6,-56.1 America/Curacao,12.2,-69 America/Danmarkshavn,76.8,-18.7 America/Dawson,64.1,-139.4 America/Dawson_Creek,55.8,-120.2 America/Denver,39.7,-105 America/Detroit,42.3,-83 America/Dominica,15.3,-61.4 America/Edmonton,53.5,-113.5 America/Eirunepe,-6.7,-69.9 America/El_Salvador,13.7,-89.2 America/Ensenada,32.5,-117 America/Fort_Nelson,58.8,-122.7 America/Fort_Wayne,39.8,-86.2 America/Fortaleza,-3.7,-38.5 America/Glace_Bay,46.2,-60 America/Godthab,64.2,-51.7 America/Goose_Bay,53.3,-60.4 America/Grand_Turk,21.5,-71.1 America/Grenada,12.1,-61.8 America/Guadeloupe,16.2,-61.5 America/Guatemala,14.6,-90.5 America/Guayaquil,-2.2,-79.8 America/Guyana,6.8,-58.2 America/Halifax,44.6,-63.6 America/Havana,23.1,-82.4 America/Hermosillo,29.1,-111 America/Indiana/Indianapolis,39.8,-86.2 America/Indiana/Knox,41.3,-86.6 America/Indiana/Marengo,38.4,-86.3 America/Indiana/Petersburg,38.5,-87.3 America/Indiana/Tell_City,38,-86.8 America/Indiana/Vevay,38.7,-85.1 America/Indiana/Vincennes,38.7,-87.5 America/Indiana/Winamac,41,-86.6 America/Indianapolis,39.8,-86.2 America/Inuvik,68.3,-133.7 America/Iqaluit,63.7,-68.5 America/Jamaica,18,-76.8 America/Jujuy,-24.2,-65.3 America/Juneau,58.3,-134.4 America/Kentucky/Louisville,38.2,-85.8 America/Kentucky/Monticello,36.8,-84.8 America/Knox_IN,41.3,-86.6 America/Kralendijk,12.2,-68.3 America/La_Paz,-16.5,-68.2 America/Lima,-12.1,-77 America/Los_Angeles,34,-118.2 America/Louisville,38.2,-85.8 America/Lower_Princes,18.1,-63 America/Maceio,-9.7,-35.7 America/Managua,12.2,-86.3 America/Manaus,-3.1,-60 America/Marigot,18.1,-63.1 America/Martinique,14.6,-61.1 America/Matamoros,25.8,-97.5 America/Mazatlan,23.2,-106.4 America/Mendoza,-32.9,-68.8 America/Menominee,45.1,-87.6 America/Merida,21,-89.6 America/Metlakatla,55.1,-131.6 America/Mexico_City,19.4,-99.2 America/Miquelon,47,-56.3 America/Moncton,46.1,-64.8 America/Monterrey,25.7,-100.3 America/Montevideo,-34.9,-56.2 America/Montreal,43.6,-79.4 America/Montserrat,16.7,-62.2 America/Nassau,25.1,-77.3 America/New_York,40.7,-74 America/Nipigon,43.6,-79.4 America/Nome,64.5,-165.4 America/Noronha,-3.9,-32.4 America/North_Dakota/Beulah,47.2,-101.8 America/North_Dakota/Center,47.1,-101.3 America/North_Dakota/New_Salem,46.8,-101.4 America/Nuuk,64.2,-51.7 America/Ojinaga,29.6,-104.4 America/Panama,9,-79.5 America/Pangnirtung,63.7,-68.5 America/Paramaribo,5.8,-55.2 America/Phoenix,33.4,-112.1 America/Port-au-Prince,18.5,-72.3 America/Port_of_Spain,10.7,-61.5 America/Porto_Acre,-10,-67.8 America/Porto_Velho,-8.8,-63.9 America/Puerto_Rico,18.5,-66.1 America/Punta_Arenas,-53.1,-70.9 America/Rainy_River,49.9,-97.2 America/Rankin_Inlet,62.8,-92.1 America/Recife,-8.1,-34.9 America/Regina,50.4,-104.7 America/Resolute,74.7,-94.8 America/Rio_Branco,-10,-67.8 America/Rosario,-31.4,-64.2 America/Santa_Isabel,32.5,-117 America/Santarem,-2.4,-54.9 America/Santiago,-33.5,-70.7 America/Santo_Domingo,18.5,-69.9 America/Sao_Paulo,-23.5,-46.6 America/Scoresbysund,70.5,-22 America/Shiprock,39.7,-105 America/Sitka,57.2,-135.3 America/St_Barthelemy,17.9,-62.9 America/St_Johns,47.6,-52.7 America/St_Kitts,17.3,-62.7 America/St_Lucia,14,-61 America/St_Thomas,18.4,-64.9 America/St_Vincent,13.2,-61.2 America/Swift_Current,50.3,-107.8 America/Tegucigalpa,14.1,-87.2 America/Thule,76.6,-68.8 America/Thunder_Bay,43.6,-79.4 America/Tijuana,32.5,-117 America/Toronto,43.6,-79.4 America/Tortola,18.4,-64.6 America/Vancouver,49.3,-123.1 America/Virgin,18.4,-64.9 America/Whitehorse,60.7,-135.1 America/Winnipeg,49.9,-97.2 America/Yakutat,59.5,-139.7 America/Yellowknife,53.5,-113.5 Antarctica/Casey,-66.3,110.5 Antarctica/Davis,-68.6,78 Antarctica/DumontDUrville,-66.7,140 Antarctica/Macquarie,-54.5,158.9 Antarctica/Mawson,-67.6,62.9 Antarctica/McMurdo,-77.8,166.6 Antarctica/Palmer,-64.8,-64.1 Antarctica/Rothera,-67.6,-68.1 Antarctica/South_Pole,-77.8,166.6 Antarctica/Syowa,-69,39.6 Antarctica/Troll,-72,2.5 Antarctica/Vostok,-78.4,106.9 Arctic/Longyearbyen,78,16 Asia/Aden,12.8,45.2 Asia/Almaty,43.2,77 Asia/Amman,31.9,35.9 Asia/Anadyr,64.8,177.5 Asia/Aqtau,44.5,50.3 Asia/Aqtobe,50.3,57.2 Asia/Ashgabat,38,58.4 Asia/Ashkhabad,38,58.4 Asia/Atyrau,47.1,51.9 Asia/Baghdad,33.4,44.4 Asia/Bahrain,26.4,50.6 Asia/Baku,40.4,49.9 Asia/Bangkok,13.8,100.5 Asia/Barnaul,53.4,83.8 Asia/Beirut,33.9,35.5 Asia/Bishkek,42.9,74.6 Asia/Brunei,4.9,114.9 Asia/Calcutta,22.5,88.4 Asia/Chita,52,113.5 Asia/Choibalsan,47.9,106.9 Asia/Chongqing,31.2,121.5 Asia/Chungking,31.2,121.5 Asia/Colombo,6.9,79.8 Asia/Dacca,23.7,90.4 Asia/Damascus,33.5,36.3 Asia/Dhaka,23.7,90.4 Asia/Dili,-8.6,125.6 Asia/Dubai,25.3,55.3 Asia/Dushanbe,38.6,68.8 Asia/Famagusta,35.1,34 Asia/Gaza,31.5,34.5 Asia/Harbin,31.2,121.5 Asia/Hebron,31.5,35.1 Asia/Ho_Chi_Minh,10.8,106.7 Asia/Hong_Kong,22.3,114.2 Asia/Hovd,48,91.7 Asia/Irkutsk,52.3,104.3 Asia/Istanbul,41,29 Asia/Jakarta,-6.2,106.8 Asia/Jayapura,-2.5,140.7 Asia/Jerusalem,31.8,35.2 Asia/Kabul,34.5,69.2 Asia/Kamchatka,53,158.7 Asia/Karachi,24.9,67 Asia/Kashgar,43.8,87.6 Asia/Kathmandu,27.7,85.3 Asia/Katmandu,27.7,85.3 Asia/Khandyga,62.6,135.6 Asia/Kolkata,22.5,88.4 Asia/Krasnoyarsk,56,92.8 Asia/Kuala_Lumpur,3.2,101.7 Asia/Kuching,1.6,110.3 Asia/Kuwait,29.3,48 Asia/Macao,22.2,113.5 Asia/Macau,22.2,113.5 Asia/Magadan,59.6,150.8 Asia/Makassar,-5.1,119.4 Asia/Manila,14.6,121 Asia/Muscat,23.6,58.6 Asia/Nicosia,35.2,33.4 Asia/Novokuznetsk,53.8,87.1 Asia/Novosibirsk,55,82.9 Asia/Omsk,55,73.4 Asia/Oral,51.2,51.4 Asia/Phnom_Penh,11.6,104.9 Asia/Pontianak,-0,109.3 Asia/Pyongyang,39,125.8 Asia/Qatar,25.3,51.5 Asia/Qostanay,53.2,63.6 Asia/Qyzylorda,44.8,65.5 Asia/Rangoon,16.8,96.2 Asia/Riyadh,24.6,46.7 Asia/Saigon,10.8,106.7 Asia/Sakhalin,47,142.7 Asia/Samarkand,39.7,66.8 Asia/Seoul,37.5,127 Asia/Shanghai,31.2,121.5 Asia/Singapore,1.3,103.8 Asia/Srednekolymsk,67.5,153.7 Asia/Taipei,25.1,121.5 Asia/Tashkent,41.3,69.3 Asia/Tbilisi,41.7,44.8 Asia/Tehran,35.7,51.4 Asia/Tel_Aviv,31.8,35.2 Asia/Thimbu,27.5,89.7 Asia/Thimphu,27.5,89.7 Asia/Tokyo,35.6,139.7 Asia/Tomsk,56.5,85 Asia/Ujung_Pandang,-5.1,119.4 Asia/Ulaanbaatar,47.9,106.9 Asia/Ulan_Bator,47.9,106.9 Asia/Urumqi,43.8,87.6 Asia/Ust-Nera,64.5,143.2 Asia/Vientiane,18,102.6 Asia/Vladivostok,43.2,131.9 Asia/Yakutsk,62,129.7 Asia/Yangon,16.8,96.2 Asia/Yekaterinburg,56.9,60.6 Asia/Yerevan,40.2,44.5 Atlantic/Azores,37.7,-25.7 Atlantic/Bermuda,32.3,-64.8 Atlantic/Canary,28.1,-15.4 Atlantic/Cape_Verde,14.9,-23.5 Atlantic/Faeroe,62,-6.8 Atlantic/Faroe,62,-6.8 Atlantic/Jan_Mayen,59.9,10.8 Atlantic/Madeira,32.6,-16.9 Atlantic/Reykjavik,64.2,-21.9 Atlantic/South_Georgia,-54.3,-36.5 Atlantic/St_Helena,-15.9,-5.7 Atlantic/Stanley,-51.7,-57.9 Australia/ACT,-33.9,151.2 Australia/Adelaide,-34.9,138.6 Australia/Brisbane,-27.5,153 Australia/Broken_Hill,-31.9,141.4 Australia/Canberra,-33.9,151.2 Australia/Currie,-42.9,147.3 Australia/Darwin,-12.5,130.8 Australia/Eucla,-31.7,128.9 Australia/Hobart,-42.9,147.3 Australia/LHI,-31.6,159.1 Australia/Lindeman,-20.3,149 Australia/Lord_Howe,-31.6,159.1 Australia/Melbourne,-37.8,145 Australia/NSW,-33.9,151.2 Australia/North,-12.5,130.8 Australia/Perth,-31.9,115.8 Australia/Queensland,-27.5,153 Australia/South,-34.9,138.6 Australia/Sydney,-33.9,151.2 Australia/Tasmania,-42.9,147.3 Australia/Victoria,-37.8,145 Australia/West,-31.9,115.8 Australia/Yancowinna,-31.9,141.4 Brazil/Acre,-10,-67.8 Brazil/DeNoronha,-3.9,-32.4 Brazil/East,-23.5,-46.6 Brazil/West,-3.1,-60 Canada/Atlantic,44.6,-63.6 Canada/Central,49.9,-97.2 Canada/Eastern,43.6,-79.4 Canada/Mountain,53.5,-113.5 Canada/Newfoundland,47.6,-52.7 Canada/Pacific,49.3,-123.1 Canada/Saskatchewan,50.4,-104.7 Canada/Yukon,60.7,-135.1 Chile/Continental,-33.5,-70.7 Chile/EasterIsland,-27.1,-109.4 Europe/Amsterdam,52.4,4.9 Europe/Andorra,42.5,1.5 Europe/Astrakhan,46.4,48 Europe/Athens,38,23.7 Europe/Belfast,51.5,-0.1 Europe/Belgrade,44.8,20.5 Europe/Berlin,52.5,13.4 Europe/Bratislava,48.1,17.1 Europe/Brussels,50.8,4.3 Europe/Bucharest,44.4,26.1 Europe/Budapest,47.5,19.1 Europe/Busingen,47.7,8.7 Europe/Chisinau,47,28.8 Europe/Copenhagen,55.7,12.6 Europe/Dublin,53.3,-6.2 Europe/Gibraltar,36.1,-5.3 Europe/Guernsey,49.5,-2.5 Europe/Helsinki,60.2,25 Europe/Isle_of_Man,54.1,-4.5 Europe/Istanbul,41,29 Europe/Jersey,49.2,-2.1 Europe/Kaliningrad,54.7,20.5 Europe/Kiev,50.4,30.5 Europe/Kirov,58.6,49.6 Europe/Kyiv,50.4,30.5 Europe/Lisbon,38.7,-9.1 Europe/Ljubljana,46,14.5 Europe/London,51.5,-0.1 Europe/Luxembourg,49.6,6.2 Europe/Madrid,40.4,-3.7 Europe/Malta,35.9,14.5 Europe/Mariehamn,60.1,19.9 Europe/Minsk,53.9,27.6 Europe/Monaco,43.7,7.4 Europe/Moscow,55.8,37.6 Europe/Nicosia,35.2,33.4 Europe/Oslo,59.9,10.8 Europe/Paris,48.9,2.3 Europe/Podgorica,42.4,19.3 Europe/Prague,50.1,14.4 Europe/Riga,57,24.1 Europe/Rome,41.9,12.5 Europe/Samara,53.2,50.1 Europe/San_Marino,43.9,12.5 Europe/Sarajevo,43.9,18.4 Europe/Saratov,51.6,46 Europe/Simferopol,45,34.1 Europe/Skopje,42,21.4 Europe/Sofia,42.7,23.3 Europe/Stockholm,59.3,18.1 Europe/Tallinn,59.4,24.8 Europe/Tirane,41.3,19.8 Europe/Tiraspol,47,28.8 Europe/Ulyanovsk,54.3,48.4 Europe/Uzhgorod,50.4,30.5 Europe/Vaduz,47.1,9.5 Europe/Vatican,41.9,12.4 Europe/Vienna,48.2,16.3 Europe/Vilnius,54.7,25.3 Europe/Volgograd,48.7,44.4 Europe/Warsaw,52.2,21 Europe/Zagreb,45.8,16 Europe/Zaporozhye,50.4,30.5 Europe/Zurich,47.4,8.5 Indian/Antananarivo,-18.9,47.5 Indian/Chagos,-7.3,72.4 Indian/Christmas,-10.4,105.7 Indian/Cocos,-12.2,96.9 Indian/Comoro,-11.7,43.3 Indian/Kerguelen,-49.4,70.2 Indian/Mahe,-4.7,55.5 Indian/Maldives,4.2,73.5 Indian/Mauritius,-20.2,57.5 Indian/Mayotte,-12.8,45.2 Indian/Reunion,-20.9,55.5 Mexico/BajaNorte,32.5,-117 Mexico/BajaSur,23.2,-106.4 Mexico/General,19.4,-99.2 Pacific/Apia,-13.8,-171.7 Pacific/Auckland,-36.9,174.8 Pacific/Bougainville,-6.2,155.6 Pacific/Chatham,-44,-176.6 Pacific/Chuuk,7.4,151.8 Pacific/Easter,-27.1,-109.4 Pacific/Efate,-17.7,168.4 Pacific/Enderbury,-2.8,-171.7 Pacific/Fakaofo,-9.4,-171.2 Pacific/Fiji,-18.1,178.4 Pacific/Funafuti,-8.5,179.2 Pacific/Galapagos,-0.9,-89.6 Pacific/Gambier,-23.1,-134.9 Pacific/Guadalcanal,-9.5,160.2 Pacific/Guam,13.5,144.8 Pacific/Honolulu,21.3,-157.8 Pacific/Johnston,21.3,-157.8 Pacific/Kanton,-2.8,-171.7 Pacific/Kiritimati,1.9,-157.3 Pacific/Kosrae,5.3,163 Pacific/Kwajalein,9.1,167.3 Pacific/Majuro,7.2,171.2 Pacific/Marquesas,-9,-139.5 Pacific/Midway,28.2,-177.4 Pacific/Nauru,-0.5,166.9 Pacific/Niue,-19,-169.9 Pacific/Norfolk,-29.1,168 Pacific/Noumea,-22.3,166.4 Pacific/Pago_Pago,-14.3,-170.7 Pacific/Palau,7.3,134.5 Pacific/Pitcairn,-25.1,-130.1 Pacific/Pohnpei,7,158.2 Pacific/Ponape,7,158.2 Pacific/Port_Moresby,-9.5,147.2 Pacific/Rarotonga,-21.2,-159.8 Pacific/Saipan,15.2,145.8 Pacific/Samoa,-14.3,-170.7 Pacific/Tahiti,-17.5,-149.6 Pacific/Tarawa,1.4,173 Pacific/Tongatapu,-21.1,-175.2 Pacific/Truk,7.4,151.8 Pacific/Wake,19.3,166.6 Pacific/Wallis,-13.3,-176.2 Pacific/Yap,7.4,151.8 US/Alaska,61.2,-149.9 US/Aleutian,51.9,-176.7 US/Arizona,33.4,-112.1 US/Central,41.9,-87.7 US/East-Indiana,39.8,-86.2 US/Eastern,40.7,-74 US/Hawaii,21.3,-157.8 US/Indiana-Starke,41.3,-86.6 US/Michigan,42.3,-83 US/Mountain,39.7,-105 US/Pacific,34,-118.2 US/Samoa,-14.3,-170.7";
+function place() {
+  if (CFG.lat !== null && CFG.lon !== null) return { lat: CFG.lat, lon: CFG.lon, name: 'your location' };
+  let z = ''; try { z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+  const hit = (' ' + ZONES + ' ').split(' ' + z + ',')[1];
+  if (z && hit) { const [a, b] = hit.split(' ')[0].split(','); return { lat: +a, lon: +b, name: z.split('/').pop().replace(/_/g, ' ') }; }
+  return { lat: 0, lon: -new Date().getTimezoneOffset() / 4, name: 'the equator (time zone not recognised)' };
+}
+function sunTimes(date, lat, lon) {              // NOAA solar equations, good to a minute or two
+  const y = date.getFullYear(), n = Math.round((Date.UTC(y, date.getMonth(), date.getDate()) - Date.UTC(y, 0, 1)) / 864e5);
+  const g = 2 * Math.PI / 365 * (n + (12 - lon / 15 - 12) / 24), rad = Math.PI / 180;
+  const eq = 229.18 * (.000075 + .001868 * Math.cos(g) - .032077 * Math.sin(g) - .014615 * Math.cos(2 * g) - .040849 * Math.sin(2 * g));
+  const dec = .006918 - .399912 * Math.cos(g) + .070257 * Math.sin(g) - .006758 * Math.cos(2 * g) + .000907 * Math.sin(2 * g) - .002697 * Math.cos(3 * g) + .00148 * Math.sin(3 * g);
+  const q = Math.cos(90.833 * rad) / (Math.cos(lat * rad) * Math.cos(dec)) - Math.tan(lat * rad) * Math.tan(dec);
+  const half = clamp(Math.acos(clamp(q, -1, 1)) / rad / 15, .25, 11.75);        // polar day and night
+  const off = -new Date(y, date.getMonth(), date.getDate(), 12).getTimezoneOffset() / 60;
+  const noon = 12 - lon / 15 - eq / 60 + off, w = v => (v % 24 + 24) % 24;
+  return { sunrise: w(noon - half), sunset: w(noon + half), polar: q > 1 ? 'night' : q < -1 ? 'day' : '' };
+}
+
+/* ---------- colours of things, before lighting ---------- */
+const M = ['#000000',
+  '#d9b67f','#e8ca96','#f4dcae','#fcebc8','#c0966a',  // 1-5 sand, footprint
+  '#d8483f','#fff3df',                                // 6-7 boat
+  '#6d5a48','#8b745c','#4c3d33',                      // 8-10 palm trunk
+  '#1f5a34','#2f7a40','#4da04c','#8acb5c',            // 11-14 leaves
+  '#8c4a30','#4e2c22','#ff8f70','#f8d3dc',            // 15-18 boat inside, starfish, shell
+  '#2f7d58','#45976a','#24654c',                      // 19-21 island
+  '#5c5350','#857871','#ab9c90','#cfc2b2',            // 22-25 boulders
+  '#f4efe4','#c8453c','#b9b4b0',                      // 26-28 lighthouse
+  '#e0502f','#ff8a4c','#2a1a18',                      // 29-31 crab
+  '#3f4a3c','#6a7a56','#9aa86a',                      // 32-34 turtle hatchlings
+  '#3c4a5c','#9fb0c0','#5fb58a','#f0e2bc','#5a3c2a',  // 35-39 whale, bottle, its note, driftwood
+  '#10301f','#b4dc80','#3a2a22','#5a4650',            // 40-43 leaf outline, sunlit leaf, coconut
+  '#d8a83e','#7f9a3a',                                // 44-45 coconuts on the tree
+  '#3a2a28','#8a5a3a','#f3ead2','#cbbd9c'             // 46-49 tall ship
+].map(hex);
+const FAR = i => i >= 19 && i <= 21 || i >= 26 && i <= 28;
+
+/* ---------- scene, rebuilt on resize ---------- */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d', { alpha: false });
+let W, H, Y0, img, buf, sky, base, land, rock, reef, stars, milky, P, field, FW, clouds, isle, tower, fire, palms, shrubs, L = null, cachedH = -1;
+
+function build() {
+  const dpr = devicePixelRatio || 1, pw = innerWidth * dpr, ph = innerHeight * dpr;
+  const s = Math.max(1, Math.round(Math.min(ph / 180, pw / 230)));
+  W = Math.max(60, Math.ceil(pw / s)); H = Math.max(60, Math.ceil(ph / s));
+  cv.width = W; cv.height = H; cv.style.width = W * s / dpr + 'px'; cv.style.height = H * s / dpr + 'px';
+  img = ctx.createImageData(W, H); buf = new Uint32Array(img.data.buffer);
+  Y0 = Math.round(H * .55); sky = new Uint32Array(W * Y0); cachedH = -1;
+
+  base = new Float32Array(W);                          // resting shoreline
+  for (let x = 0; x < W; x++) base[x] = H * mix(.75, .9, smooth(.02, 1, x / W)) + noise(x / 26, 3) * 5 - 2;
+  const shore = f => base[clamp(Math.round(W * f), 0, W - 1)];
+
+  // sand with soft ripples, and what lies on it
+  land = new Uint8Array(W * H); rock = new Uint8Array(W * H);
+  for (let y = Y0; y < H; y++) for (let x = 0; x < W; x++) {
+    const n = noise(x / 24, y / 5) * .5 + noise(x / 8 + 40, y / 2.2) * .28 + (.5 + .5 * Math.sin(y * 1.25 + noise(x / 15, y / 9) * 9)) * .22;
+    land[y * W + x] = 1 + clamp(Math.floor(n * 4.8 - .8 + dith(x, y) * .8), 0, 3);
+  }
+  const put = (x, y, m, to = land) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && x < W && y >= 0 && y < H) to[y * W + x] = m; };
+  for (let i = 0; i < 16; i++) { const u = i / 16, x = W * mix(.44, .56, u) + Math.sin(u * 5) * 5 + (i & 1 ? 2 : -2), y = mix(H + 2, shore(.56) + 8, u); put(x, y, 5); put(x + 1, y, 5); if (u < .6) put(x, y + 1, 5); }
+  const sx = Math.round(W * .62), sy = Math.round(H * .965);
+  [[0,-2],[0,-1],[-2,0],[-1,0],[0,0],[1,0],[2,0],[-1,1],[1,1],[-2,2],[2,2]].forEach(p => put(sx + p[0], sy + p[1], 17));
+  [[0,0],[1,0],[2,0],[1,-1]].forEach(p => put(W * .5 + p[0], H * .95 + p[1], 18));
+  const bl = 46, bx = Math.round(W * .285), by = Math.round(base[Math.min(W - 1, bx + 23)] + 10);          // rowing boat
+  for (let i = 0; i <= bl; i++) {
+    const q = i / bl * 2 - 1, top = -6 * q * q * Math.abs(q), bot = 8 * Math.sqrt(Math.max(0, 1 - Math.pow(Math.abs(q), 3.2)));
+    for (let y = Math.floor(top); y <= bot; y++) { const d = y - top; put(bx + i, by + y, d < 1.2 ? 7 : d < 3 && Math.abs(q) < .84 ? 16 : d > 5.6 && d < 7 ? 7 : 6); }
+    if (Math.abs(q) < .9) for (let j = 1; j < 4; j++) if (dith(i, j) < .8 - j * .12) put(bx + i + 2, by + Math.floor(bot) + j, 5);
+  }
+  for (const i of [13, 23, 33]) for (let j = -1; j < 3; j++) { put(bx + i, by + j, 9); put(bx + i + 1, by + j, 15); }
+  fire = { x: Math.round(W * .235), y: Math.round(shore(.235) + 21) };
+  for (let i = -7; i <= 7; i++) for (let j = -2; j <= 2; j++) if (i * i / 49 + j * j / 4 < 1.1) put(fire.x + i, fire.y + j, i * i / 49 + j * j / 4 > .62 ? (i & 1 ? 23 : 24) : 42);
+
+  // granite boulders where the beach ends, rounded and lit from above
+  for (const [f, g, rx, ry, sd] of [[.985, .80, 17, 13, 1], [.9, .872, 12, 8, 2], [.955, .9, 17, 11, 3], [.835, .925, 7, 4.5, 4], [1.0, .965, 18, 13, 5]]) {
+    const cx = W * f, cy = H * g;
+    for (let y = Math.floor(cy - ry); y <= cy + ry; y++) for (let x = Math.floor(cx - rx); x <= cx + rx; x++) {
+      const dx = (x - cx) / rx, dy = (y - cy) / ry, r = Math.pow(Math.abs(dx), 2.5) + Math.pow(Math.abs(dy), 2.3) + (noise(x / 4 + sd * 9, y / 4) - .5) * .22; if (r > 1) continue;
+      const li = .62 - dy * .5 - dx * .22 + (noise(x / 5 + sd, y / 2.5) - .5) * .5 - (r > .82 && dy > -.2 ? .3 : 0), crack = Math.abs(noise(x / 9 + sd * 5, y / 12) - .5) < .022;
+      put(x, y, crack ? 22 : 22 + clamp(Math.floor(li * 3.4 + dith(x, y) * .7 - .2), 0, 3), rock);
+    }
+  }
+  // coral shows as darker patches under the shallows
+  reef = new Float32Array(W * H);
+  for (let y = Y0; y < H; y++) { const z = 1 + (y - Y0) / 18; for (let x = 0; x < W; x++) reef[y * W + x] = smooth(.56, .7, noise((x - W / 2) / (15 * z) + 40, y / (2.4 * z) + 9) * .7 + noise(x / (5 * z), y / z) * .3); }
+
+  P = Y0 * 2; stars = [];                              // stars drift down to the sea, one lap of tile P per day
+  for (let i = 0, n = W * P / 80; i < n; i++) { const r = hash(i, 11); stars.push({ x: hash(i, 1) * W | 0, y: hash(i, 2) * P, m: r > .975 ? 2 : r > .8 ? 1 : 0, p: hash(i, 3) * 6.28, s: .6 + hash(i, 4) * 2.2, c: [[255,255,255],[190,214,255],[255,226,190]][hash(i, 5) * 3 | 0] }); }
+  milky = new Float32Array(W * P);
+  const r1 = Math.max(1, Math.round(P / 24)), r2 = Math.max(1, Math.round(P / 7));
+  for (let y = 0; y < P; y++) for (let x = 0; x < W; x++) {
+    const c = W * (.56 + .2 * Math.sin(y / P * 6.283 - .4)), d = (x - c) / (W * .14), n = noise(x / 24, y / P * r1, r1) * .6 + noise(x / 7 + 90, y / P * r2, r2) * .4;
+    milky[y * W + x] = Math.exp(-d * d) * smooth(.22, .8, n) * (1 - .75 * Math.exp(-Math.pow((d + (n - .5) * 1.6) * 3.4, 2))) * 1.3;
+  }
+
+  FW = W + 100; field = new Float32Array(FW * Y0);     // high cloud: long feathers fanning out from the horizon
+  for (let y = 0; y < Y0; y++) { const q = 1 / (1.12 - y / Y0), v = 30 * q;
+    for (let x = 0; x < FW; x++) {
+      const sx = (x - FW * .56) * (.5 + .3 * Math.min(2.4, q)), a = sx * .92 - v * .8;
+      field[y * FW + x] = noise(a / 52 + 11, v / 15 + 3) * .5 + noise(a / 26 + 70, v / 4 - sx / 40) * .32 + noise(a / 9 + 20, v / 2 - sx / 26) * .24;
+    } }
+
+  clouds = [];                                         // trade-wind cumulus
+  for (let i = 0; i < 8; i++) {
+    const far = i > 3, w = Math.round(far ? 22 + hash(i, 21) * 30 : 46 + hash(i, 21) * 40), hh = Math.round(w * (far ? .26 : .4)), puffs = [];
+    for (let j = 0; j < 10; j++) { const u = (j + .5) / 10, env = Math.sin(Math.PI * (u * .84 + .08)) * (.6 + .4 * hash(i, j + 300)), r = hh * (.2 + hash(i * 11 + j, 22) * .17); puffs.push([mix(.12, .88, u) * w, hh - 1 - Math.max(0, env * hh - r) * .97, r]); }
+    const a = new Uint8Array(w * hh);
+    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
+      let best = 0; for (const [cx, cy, r] of puffs) { const dx = (x - cx) / 1.35, dy = y > cy ? (y - cy) * .3 : y - cy, q = r - Math.sqrt(dx * dx + dy * dy); if (q > 0) best = Math.max(best, clamp(.52 - (y - cy) / r * .42 - dx / r * .26, .01, 1)); }
+      if (best > 0) a[y * w + x] = 1 + clamp(Math.floor(best * 3.4 + dith(x, y) - .35), 0, 3);
+    }
+    clouds.push({ w, hh, a, x: (i % 4 + hash(i, 23) * .8) / 4 * (W + 100) + far * 30, y: Math.round(far ? Y0 * mix(.76, .9, hash(i, 24)) - hh : Y0 * mix(.2, .58, hash(i, 24)) - hh * .4), v: far ? .2 : .45 + hash(i, 25) * .35 });
+  }
+
+  // headland with a lighthouse and tiny palms
+  isle = new Float32Array(W); const ix = f => clamp(Math.round(W * f), 0, W - 1);
+  for (let x = 0; x < W; x++) { const u = (x / W - .77) / .23; isle[x] = u > 0 ? Math.sin(Math.min(1, u * 1.3) * 1.65) * (8 + noise(x / 11, 8) * 7) + noise(x / 2.5, 5) * 2.2 : 0; }
+  tower = { x: ix(.838), y: Y0 - Math.round(isle[ix(.838)]) + 1, h: 17 };
+
+  const g = f => shore(f), k = clamp(H / 180, .85, 1.5);
+  palms = [ { x: W * .025, y: g(.025) + 10, cx: W * .025 + 13 * k, top: g(.025) + 10 - 70 * k }, { x: W * .105, y: g(.105) + 19, cx: W * .105 + 33 * k, top: g(.105) + 19 - 104 * k } ];
+  shrubs = [{ x: W * .01, y: H + 2, l: 27, n: 17, s: 31 }, { x: W * .085, y: H + 5, l: 18, n: 12, s: 57 }, { x: W * .995, y: H + 4, l: 19, n: 13, s: 47 }];
+}
+
+/* ---------- pixels ---------- */
+const set = (x, y, c) => { x |= 0; y |= 0; if (x >= 0 && x < W && y >= 0 && y < H) buf[y * W + x] = c; };
+function blend(x, y, c, a) {
+  x |= 0; y |= 0; if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = y * W + x, p = buf[i], r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
+  buf[i] = (255 << 24 | b + (c[2] - b) * a << 16 | g + (c[1] - g) * a << 8 | r + (c[0] - r) * a) >>> 0;
+}
+function add(x, y, c, a) {                                                       // light: brightens, never darkens
+  x |= 0; y |= 0; if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = y * W + x, p = buf[i];
+  buf[i] = (255 << 24 | Math.min(255, (p >> 16 & 255) + c[2] * a) << 16 | Math.min(255, (p >> 8 & 255) + c[1] * a) << 8 | Math.min(255, (p & 255) + c[0] * a)) >>> 0;
+}
+function halo(cx, cy, R, c, a, sq = 1, bottom = 1e9) {                            // stepped, dithered glow
+  for (let y = Math.ceil(cy - R * sq); y <= Math.min(bottom, cy + R * sq); y++) for (let x = Math.ceil(cx - R); x <= cx + R; x++) {
+    const q = 1 - Math.hypot(x - cx, (y - cy) / sq) / R; if (q <= 0) continue;
+    const v = Math.floor(q * q * 7 + dith(x, y)) / 7; if (v > 0) add(x, y, c, v * a);
+  }
+}
+
+/* ---------- light: recomputed only when the time moves ---------- */
+function light(h) {
+  const k = keys(h), dawn = smooth(4.7, 5.9, h) * (1 - smooth(6.6, 7.8, h)), dusk = smooth(16.4, 17.5, h) * (1 - smooth(18.7, 20, h)), low = Math.max(dawn, dusk);
+  // the beach faces west: the sun sinks into the sea ahead, and rises behind you
+  const heat = smooth(15.8, 17.6, h), sunX = W * mix(.5, .63, clamp((h - 12) / 6, 0, 1.3)), sunY = Y0 + 3 - Y0 * 1.25 * Math.sin(Math.PI * (18 - h) / 12), sunR = mix(6.5, 12, heat);
+  const sunC = mix3([255, 250, 220], [255, 84, 66], heat), coreC = mix3([255, 255, 240], [255, 208, 108], heat);
+  const moonX = W * .5 + h * 7, moonY = Y0 - (6.1 - h) * Y0 / 3.9, moon = h < 6.5 ? 1 - smooth(5.6, 6.4, h) * .7 : 0;
+  const l = { h, sky: k.slice(1, 5), far: k[5], near: k[6], amb: k[7], star: k[11], dawn, dusk, low, sunX, sunY, sunC, coreC, sun: h > 12 && h < 19.3, moonX, moonY, moon };
+  l.night = h < 12 ? 1 - smooth(5, 6.1, h) : smooth(17.7, 19.1, h);
+  l.cloud = [0, 1, 2, 3].map(s => mix3(k[9], k[8], mix(s, 3 - s, dusk) / 3)); l.cloudA = mix(.94, .4, l.star);
+  l.rgb = M.map((c, i) => {
+    const d = i >= 8 && i <= 14 || i >= 40 && i <= 45 ? .52 : i >= 6 && i <= 16 || i >= 22 && i <= 25 ? .3 : FAR(i) ? .5 : i >= 46 ? .45 : 0;
+    const r = c.map((v, j) => v * l.amb[j] * (1 - d * dusk)); return FAR(i) ? mix3(r, l.sky[3], .3 - .12 * dusk) : i >= 46 ? mix3(r, l.sky[3], .16) : r;
+  });
+  l.lut = l.rgb.map(pack);
+  l.sandC = l.rgb[2]; l.wetC = mix3(l.sandC.map(v => v * .76), l.sky[2], .06 + low * .26);
+  l.foamC = [255, 255, 255].map((v, i) => v * Math.min(1, l.amb[i] * 1.14));
+
+  const N = 28, ramp = [], s = l.sky;
+  for (let i = 0; i <= N; i++) { const v = i / N; ramp.push(v < .42 ? mix3(s[0], s[1], v / .42) : v < .76 ? mix3(s[1], s[2], (v - .42) / .34) : mix3(s[2], s[3], (v - .76) / .24)); }
+  // sea: clear turquoise by day, a mirror of the sky when the light is low
+  l.water = []; for (let i = 0; i <= N; i++) { const v = i / N; l.water.push(mix3(mix3(l.far, l.near, v * v * .7 + v * .3), ramp[Math.round(N * (1 - v * .8))], .08 + low * .42)); }
+
+  const cover = k[10], off = clamp(h / 24) * 96, glow = l.sun ? smooth(14, 16.4, h) * (1 - smooth(18.4, 19.3, h)) : 0, rays = dusk * glow;
+  const R = mix(58, Math.max(120, W * .42), dusk), gy = Math.min(sunY, Y0 + 2), gc = mix3([255, 246, 205], [255, 152, 92], dusk), drift = Math.floor(h / 24 * P);
+  const hot = [255, 208, 124], pink = [255, 82, 124], rose = [255, 138, 168], peach = [255, 218, 190];
+  for (let y = 0; y < Y0; y++) for (let x = 0; x < W; x++) {
+    const d = dith(x, y); let c = ramp[Math.min(N, Math.floor(y / Y0 * N + d))];
+    if (l.star > .2) {
+      const a = milky[((y - drift + P) % P) * W + x] * (l.star - .2) * 1.25 * smooth(Y0, Y0 * .72, y), q = Math.floor(a * 7 + d) / 7;
+      if (q > 0) c = [c[0] + q * 78, c[1] + q * 74, c[2] + q * 108];
+    }
+    const dx = (x - sunX) / mix(1, 1.45, dusk), dy = y - gy, dist = Math.sqrt(dx * dx + dy * dy), near = glow ? clamp(1 - dist / R) : 0;
+    if (near > 0) {
+      let q = near * near * glow * .85;
+      if (rays > .05 && dist > sunR) { const a = Math.atan2(dy, dx), b = noise(a * 8 + 61, 3) * .6 + noise(a * 21 + 9, 5) * .4; q += smooth(.48, .72, b) * rays * near * .45; }
+      c = mix3(c, gc, Math.min(1, Math.floor(q * 12 + d) / 12));
+    }
+    const fx = x + (off | 0), f = field[y * FW + fx], cut = mix(.8, .46, cover), body = smooth(cut, cut + .16, f);
+    if (body > 0) {
+      const toward = field[Math.min(Y0 - 1, y + 2) * FW + clamp(fx + (sunX > x ? 2 : -2), 0, FW - 1)], edge = clamp((f - toward) * 7 + .45);
+      let cc = mix3(k[9], k[8], Math.floor(edge * 4 + d) / 4);
+      if (dusk > 0) { const reach = dusk * clamp(1.15 - dist / (R * 1.5)); cc = mix3(cc, mix3(pink, hot, clamp(near * 1.7 * edge + near * near)), Math.floor(clamp(reach * (.35 + edge * .8)) * 6 + d) / 6); }
+      else if (dawn > 0) cc = mix3(cc, mix3(rose, peach, edge), Math.floor(clamp(dawn * (.25 + .6 * (1 - y / Y0) + edge * .35)) * 6 + d) / 6);   // first light touches the highest cloud first
+      c = mix3(c, cc, Math.floor(body * mix(.55, .92, low) * (1 - .55 * l.star) * 5 + d) / 5);
+    }
+    if (moon) {
+      const ex = x - moonX, ey = y - moonY, r = Math.sqrt(ex * ex + ey * ey);
+      if (r < 8) { const crater = (ex + 2.4) ** 2 + (ey + 1) ** 2 < 6 || (ex - 3) ** 2 + (ey - 2) ** 2 < 4 || (ex - 1) ** 2 + (ey + 4.4) ** 2 < 2.4; c = mix3(c, crater ? [208, 212, 224] : [248, 246, 232], moon); }
+      else if (r < 36) c = mix3(c, [150, 172, 226], Math.floor((1 - r / 36) ** 2 * .55 * moon * 10 + d) / 10);
+    }
+    if (l.sun) { const ex = x - sunX, ey = y - sunY, r = Math.sqrt(ex * ex + ey * ey); if (r < sunR) c = r < sunR - 1.3 ? mix3(coreC, sunC, clamp(ey / sunR * .5 + .35) * heat) : mix3(sunC, coreC, .3); }
+    sky[y * W + x] = pack(c);
+  }
+  return l;
+}
+
+/* ---------- plants ---------- */
+// Coconut palm: slim leaning trunk, long feathered fronds that arch and hang
+function coconut(x, y, tx, top, t, lut) {
+  const h = y - top; let cx = tx;
+  for (let j = 0; j <= h; j++) { const u = j / h, px = Math.round(mix(x, tx, u ** 1.7)), w = u < .07 ? 6 : u < .5 ? 4 : 3; for (let i = 0; i < w; i++) set(px - (w >> 1) + i, y - j, lut[(y - j) % 5 === 0 ? 10 : i === 0 ? 9 : i === w - 1 ? 10 : 8]); }
+  const frond = (a, len, drop, k, i) => {
+    const n = Math.round(len * 1.1), ca = Math.cos(a), sa = Math.sin(a), dir = ca >= 0 ? 1 : -1; let lx = cx, ly = top;
+    for (let q = 1; q <= n; q++) {
+      const u = q / n, sw = Math.sin(t * .85 + i * 1.3 + u * 1.6) * u * u * 1.8, px = cx + ca * len * u + sw, py = top - sa * len * u + drop * len * u * u + sw * .3;
+      const tl = Math.atan2(py - ly, px - lx), ll = len * .34 * Math.sin(Math.PI * (u * .8 + .16));
+      if (q % 2 === 0) { for (let j = 1; j < ll; j++) set(px + dir * j * .38, py + j * .93, lut[j > ll - 1.6 ? 40 : j < ll * .45 ? k[1] : k[0]]);       // hanging leaflets, one gap apart
+        for (let j = 1; j < ll * .42; j++) set(px + Math.cos(tl - dir * .8) * j, py + Math.sin(tl - dir * .8) * j, lut[k[1]]); }
+      set(px, py, lut[k[2]]); lx = px; ly = py;
+    }
+  };
+  const back = [40, 11, 12], front = [11, 13, 41];
+  [[3.5, 25, .55], [-.35, 25, .5], [2.2, 24, .5], [.95, 24, .5], [1.6, 20, .15]].forEach((f, i) => frond(f[0], f[1], f[2], back, i));
+  for (const [a, b, c] of [[-3, 2, 45], [2, 2, 44], [-1, 4, 44], [3, 5, 45]]) for (let j = 0; j < 9; j++) if (j !== 0 && j !== 2 || c === 44) set(cx + a + j % 3 - 1, top + b + (j / 3 | 0), lut[j > 5 ? 42 : c]);
+  [[2.85, 29, .62], [.3, 29, .62], [2.5, 27, .85], [.62, 27, .8], [1.9, 21, .3], [1.25, 21, .3]].forEach((f, i) => frond(f[0], f[1], f[2], front, i + 6));
+}
+function shrub(o, t, lut) {                             // pandanus: a fan of long folded blades
+  for (let i = 0; i < o.n; i++) {
+    const u = (i * 5 % o.n) / (o.n - 1), a = mix(.12, 3.02, u), len = o.l * (.7 + hash(i, o.s) * .4), n = Math.round(len * 1.2), front = i > o.n * .5;
+    for (let j = 0; j < n; j++) {
+      const s = j / n, sw = Math.sin(t * .8 + i * 1.9 + s) * s * s * 1.7, x = o.x + Math.cos(a) * len * s + sw, y = o.y - Math.sin(a) * len * s * 1.25 + len * .55 * s * s * s, w = s < .75 ? 3 : s < .92 ? 2 : 1;
+      for (let q = 0; q < w; q++) set(x + (Math.sin(a) > .6 ? q : 0), y + (Math.sin(a) > .6 ? 0 : q), lut[q === 0 ? (front ? 41 : 13) : q === 1 ? (front ? 13 : 12) : 40]);
+    }
+  }
+}
+
+/* ---------- surprises ----------
+   One at a time, minutes apart. Each has the solar hours it suits, a length
+   in seconds, and a draw step for the sky, the water, the sand, or in front. */
+const GAP = { event: [300, 840] };                      // seconds between surprises when live
+const wait = (g, play) => mode === 'play' ? mix(play[0], play[1], Math.random()) : mix(g[0], g[1], Math.random());
+const wet = (x, y) => { x |= 0; y |= 0; return x >= 0 && x < W && y >= Y0 && y < base[x] && !rock[y * W + x]; };
+function ring(cx, cy, r, a, l) { if (a <= 0) return; const n = Math.ceil(r * 5) + 4, c = mix3(l.sky[3], [255, 255, 255], .35); for (let i = 0; i < n; i++) { const q = i / n * 6.283, x = cx + Math.cos(q) * r, y = cy + Math.sin(q) * r * .3; if (wet(x, y)) blend(x, y, c, a); } }
+const splash = (x, y, a, n, up, l) => { for (let i = 0; i < n; i++) { const u = a * (.8 + hash(i, 5) * .5); if (u < 1) { const c = l.foamC, px = x + (hash(i, 6) - .5) * 26 * (.4 + u), py = y - Math.sin(u * 3.14) * up * (.3 + hash(i, 7)); blend(px, py, c, .95 * (1 - u * .5)); if (i & 1) blend(px, py + 1, c, .7 * (1 - u)); } } };
+const EVENTS = {
+  whale: { label: 'Humpback whale', at: 10, ok: h => h > 6.6 && h < 18.4, len: 23, draw(layer, e, l, t, s) {
+    if (layer !== 'water') return;
+    const x0 = Math.round(W * (.42 + s.a * .2)), y0 = Y0 + 16, B = l.lut[35], C = l.lut[36], D = l.lut[31];
+    const blow = a => { if (a > 0 && a < 2.4) for (let i = 0; i < 26; i++) { const u = clamp(a * 1.7 - hash(i, 3) * .5), y = u * (13 + hash(i, 4) * 6); if (u > 0) blend(x0 - 6 + (hash(i, 5) - .5) * u * 11 + a * 1.4, y0 - 3 - y, l.foamC, .75 * (1 - a / 2.4)); } };
+    blow(e - .6); if (e > .3 && e < 4) { const q = Math.sin((e - .3) / 3.7 * Math.PI); for (let i = -13; i <= 13; i++) { const hh = (1 - (i / 13) ** 2) * 4 * q; for (let j = 0; j < hh; j++) set(x0 + i, y0 - j, B); if (i === 6 && q > .4) { set(x0 + i, y0 - hh - 1, B); set(x0 + i - 1, y0 - hh - 1, B); } } ring(x0, y0, 14 + e * 2, .5 * q, l); }
+    if (e > 6 && e < 9.6) {                               // the breach
+      const a = e - 6, out = Math.sin(clamp(a / 2.9) * Math.PI) * 27, an = mix(1.45, .35, smooth(.7, 2.9, a)), ca = Math.cos(an), sa = Math.sin(an);
+      for (let i = 0; i < 30; i += .5) { const tip = i, along = out - tip; if (along < -2) break; const w = Math.min(4.6, 1 + Math.sqrt(tip) * 1.2);
+        for (let q = -w; q <= w; q += .5) { const x = x0 + ca * along + sa * q, y = y0 - sa * along + ca * q; if (y < y0 + 1) set(Math.round(x), Math.round(y), q < -w * .1 ? B : tip < 12 && Math.abs(q % 2) < .5 ? B : C); } }
+      if (out > 11) { const al = out - 9; for (let j = 0; j < 10; j++) { const f = an - 1.5 + Math.sin(a * 2) * .3, x = x0 + ca * al + Math.cos(f) * j - 1, y = y0 - sa * al - Math.sin(f) * j; for (let w = 0; w < 2.4 - j / 7; w++) if (y + w < y0) set(x, y + w, j > 7 ? C : B); } set(x0 + ca * (out - 5) + sa, y0 - sa * (out - 5) + ca, D); }
+      splash(x0, y0, a / 1.4, 34, 13, l);
+    }
+    if (e > 8.5) { splash(x0 + 11, y0, (e - 8.5) / 1.9, 70, 18, l); for (let i = 0; i < 3; i++) ring(x0 + 10, y0, 5 + (e - 8.6 - i * .5) * 9, .8 - (e - 8.6 - i * .5) * .22, l); }
+    if (e > 15 && e < 20.5) {                             // flukes up, then gone
+      const up = Math.sin((e - 15) / 5.5 * Math.PI) * 11, fx = x0 + 22, tilt = smooth(16.5, 19, e);
+      for (let j = 0; j < up; j++) { const w = Math.round(3.4 - j * .22); for (let i = -w; i <= w; i++) set(fx + i, y0 - j, B); }
+      if (up > 3) for (let i = -11; i <= 11; i++) {       // two broad blades, swept up to the tips, notched in the middle
+        const m = Math.abs(i), top = y0 - up - m * .42 * (1 - tilt * .5) + (m > 8 ? (m - 8) * .9 : 0) + (m < 1 ? 2 : 0), th = 5.6 * Math.pow(1 - m / 12, .7) + .6;
+        for (let j = 0; j < th; j++) if (top + j < y0) set(fx + i, top + j, m > 2 && j > 0 && j < th - 1.4 ? C : B);
+      }
+      ring(fx, y0, 6 + (e - 15) * 2, .5, l); for (let i = 0; i < 8; i++) if (up > 6) blend(fx - 11 + i * 3, y0 - up + 4 + (t * 16 + i * 5) % 11, l.foamC, .6);
+    }
+  } },
+  crab: { label: 'Scuttling crab', at: 9.5, ok: h => h > 6 && h < 20, len: 30, draw(layer, e, l, t, s) {
+    if (layer !== 'sand') return; const step = e / 3, m = Math.floor(step) + smooth(0, .5, step % 1), go = step % 1 < .5, x = Math.round(W * .82 - m * W * .034 - (e > 26 ? (e - 26) * 9 : 0)), y = Math.round(base[clamp(x, 0, W - 1)] + 13 + Math.sin(m) * 2), c = l.lut, f = Math.floor(t * 12) & 1, lift = !go && Math.sin(t * 5) > 0 ? 1 : 0;
+    for (let i = -3; i <= 3; i++) for (let j = 0; j < 3; j++) if (Math.abs(i) + (j === 0 ? 1 : 0) < 4) set(x + i, y - j, c[j === 2 ? 30 : 29]);
+    set(x - 1, y - 4, c[31]); set(x + 1, y - 4, c[31]); set(x - 1, y - 3, c[29]); set(x + 1, y - 3, c[29]);
+    for (const d of [-1, 1]) { for (let i = 0; i < 3; i++) set(x + d * (3 + (i + (go ? f : 0)) % 3), y + 1 - (i & 1), c[29]); const q = x + d * 5; set(x + d * 4, y - 2, c[29]); for (const [a, b] of [[0, 3], [1, 3], [0, 4], [1, 5]]) set(q + a * d, y - b - lift, c[b > 3 ? 30 : 29]); }
+    for (let i = 0; i < 30; i++) if (i % 3) blend(x + 8 + i * 1.6, y + 2, l.rgb[5], .5 * (1 - i / 30));
+  } },
+  turtles: { label: 'Turtle hatchlings', at: 18.6, ok: h => h > 4.8 && h < 7.6 || h > 17 && h < 21, len: 60, draw(layer, e, l, t) {
+    if (layer !== 'sand') return; const c = l.lut;
+    for (let i = 0; i < 17; i++) {
+      const a = e - hash(i, 71) * 16; if (a < 0) continue; const v = 1 + hash(i, 72) * .55, x0 = W * (.5 + hash(i, 73) * .1), y0 = H - 3 - hash(i, 74) * 5, ex = W * (.42 + hash(i, 75) * .3), ey = base[clamp(Math.round(ex), 0, W - 1)] - 5, u = a * v / 26;
+      const X = q => mix(x0, ex, q) + Math.sin(q * 9 + i) * 2, Y = q => mix(y0, ey, q);
+      for (let q = 0; q < Math.min(u, 1); q += .035) if (Y(q) > ey + 9) blend(X(q), Y(q), l.rgb[5], .75);
+      if (u > 1.12) continue; const x = Math.round(X(u)), y = Math.round(Y(u)), f = Math.floor(t * 6 + i) & 1; if (u > 1) { blend(x, y, l.rgb[32], .5); continue; }
+      set(x, y, c[32]); set(x + 1, y, c[33]); set(x, y + 1, c[32]); set(x + 1, y + 1, c[32]); set(x, y - 1, c[34]); set(x - 1, y + f, c[34]); set(x + 2, y + 1 - f, c[34]);
+    } } },
+  coconut: { label: 'Falling coconut', at: 11, ok: () => true, len: 46, draw(layer, e, l, t) {
+    if (layer !== 'sand') return; const p = palms[1], x0 = p.cx - 1, yT = p.top + 6, yG = base[clamp(Math.round(x0), 0, W - 1)] + 14; let x = x0, y; const fall = 1.1;
+    if (e < 1) { x += Math.sin(e * 30) * .6; y = yT; } else if (e < 1 + fall) y = mix(yT, yG, ((e - 1) / fall) ** 2);
+    else { const a = e - 1 - fall; x += Math.min(a, 6) * 4.4 - Math.min(a, 6) ** 2 * .1; const sh = base[clamp(Math.round(x), 0, W - 1)];
+      if (a < 1.5) y = yG - Math.abs(Math.sin(a / 1.5 * Math.PI * 2)) * 13 * (1 - a / 1.5) - a * .8; else if (a < 7) y = mix(yG - 1.2, sh + 1, (a - 1.5) / 5.5); else { const b = a - 7; x += b * .9; y = sh + 1 - b * .75 + Math.sin(t * 1.6) * .8; } }
+    x = Math.round(x); y = Math.round(y); if (y < Y0 + 8 && e > 12) return; const f = Math.floor(e * 7) & 1;
+    for (const [i, j] of [[0,-1],[1,-1],[-1,0],[0,0],[1,0],[2,0],[-1,1],[0,1],[1,1],[2,1],[0,2],[1,2]]) set(x + i, y + j, l.lut[i + j < 1 ? 44 : 39]); set(x + f, y + f, l.lut[42]);
+    if (e > 10) ring(x, y + 1, 4 + e % 2, .4, l); if (e > 2.1 && e < 2.6) for (let i = -4; i < 5; i++) blend(x0 + i * (e - 1.6) * 3, yG + 2 - (e - 2.1) * 6 * (i & 1), l.rgb[4], .8);
+  } },
+  bottle: { label: 'Message in a bottle', at: 8.5, ok: h => h > 6.2 && h < 18.6, len: 70, draw(layer, e, l, t) {
+    if (layer !== 'sand') return; const ex = W * .66, sh = base[Math.round(ex)], u = e < 32 ? e / 32 : e < 52 ? 1 : 1 - (e - 52) / 18, dry = e > 32 && e < 52, a = smooth(0, 3, e) * (1 - smooth(65, 70, e));
+    const x = Math.round(mix(W * .56, ex, u) + (dry ? 0 : Math.sin(t * .9) * 1.5)), y = Math.round(mix(Y0 + 18, sh + 5, u * u) + (dry ? 0 : Math.sin(t * 1.7) * 1.1)), P = (i, j, m) => blend(x + i, y + j, l.rgb[m], a);
+    for (let i = -4; i < 3; i++) for (let j = -1; j < 2; j++) P(i, j, i > -3 && i < 2 && j === 0 ? 38 : 37); P(3, 0, 37); P(4, 0, 37); P(5, 0, 39); if (Math.sin(t * 1.3) > .75) { const c = [255, 255, 255]; blend(x - 2, y - 1, c, a); blend(x - 2, y - 2, c, a * .6); blend(x - 2, y, c, a * .6); blend(x - 3, y - 1, c, a * .6); blend(x - 1, y - 1, c, a * .6); }
+    if (!dry) ring(x, y + 1, 6 + e % 2, .35 * a, l);
+  } },
+  glow: { label: 'Glowing tide', at: 21, ok: h => h > 19.3 || h < 4.7, len: 95, draw() {} },              // drawn inside the sea itself
+  ship: { label: 'Tall ship', at: 17.5, ok: () => true, len: 110, draw(layer, e, l, t, s) {
+    if (layer !== 'water') return; const dir = s.a < .5 ? 1 : -1, x0 = Math.round(dir > 0 ? mix(-26, W + 26, e / 110) : mix(W + 26, -26, e / 110)), y0 = Y0 + 3 + Math.round(Math.sin(t * .7) * .6), P = (u, v, m) => set(x0 + u * dir, y0 - v, l.lut[m]), n = l.night;
+    for (let u = -17; u <= 17; u++) { const b = u > 11 ? (u - 11) >> 1 : 0, top = u < -10 ? 7 : u > 12 ? 5 : 4; for (let v = b; v <= top; v++) P(u, v, v === top || v === 3 ? 47 : 46); } for (let i = 0; i < 9; i++) P(17 + i, 5 + i * .45, 46);
+    for (const [m, hh, w] of [[-10, 25, 5], [0, 31, 6], [9, 27, 5]]) { for (let v = 5; v < hh; v++) P(m, v, 46);
+      for (let r = 0; r < 3; r++) { const v0 = 7 + r * (hh - 9) / 3, sh = (hh - 9) / 3 - 1, ww = w - r; for (let v = 0; v < sh; v++) { const b = Math.sin(v / sh * 3) * 1.6; for (let i = -ww; i <= ww; i++) P(m + i + b, v0 + v, i > ww - 2 || v < 1 ? 49 : 48); } } P(m - 1, hh, 27); P(m - 2, hh, 27); P(m - 1, hh - 1, 27); }
+    for (let i = 0; i < 12; i++) for (let j = 0; j <= i * .7; j++) if (j > i * .7 - 6) P(23 - i, 8 + j, 48);
+    for (let j = 1; j < 15; j++) for (let u = -16; u < 17; u++) if (Math.sin(j * 2 + t + u * .16) > -.1) blend(x0 + u, y0 + j, j < 5 ? l.rgb[46] : l.rgb[49], .34 * (1 - j / 15));
+    if (n > .05) for (const [u, v] of [[-16, 9], [-6, 4], [2, 4], [10, 4], [18, 7]]) { halo(x0 + u * dir, y0 - v, 7, [255, 150, 60], .55 * n, 1, Y0 + 3); set(x0 + u * dir, y0 - v, pack(mix3([60, 40, 30], [255, 226, 140], n))); for (let j = 1; j < 12; j++) if (Math.sin(j * 1.8 + t * 2 + u) > -.2) add(x0 + u * dir, y0 + j, [255, 150, 60], .45 * n * (1 - j / 12)); }
+  } },
+  meteors: { label: 'Meteor shower', at: 1, ok: h => h > 20 || h < 4.4, len: 45, draw(layer, e, l) {
+    if (layer !== 'sky') return; const rx = W * .7, ry = -Y0 * .15;
+    for (let i = 0; i < 90; i++) { const a = e - 1 - i * .46 - hash(i, 81) * .8, big = hash(i, 85) > .8, D = big ? 1.7 : 1.05; if (a < 0 || a > D) continue;
+      const an = .35 + hash(i, 82) * 2.5, r0 = 16 + hash(i, 83) * 60, q = r0 + a / D * (46 + hash(i, 84) * 46), v = Math.min(1, 1.5 * Math.sin(Math.PI * a / D)), n = big ? 44 : 25;
+      for (let j = 0; j < n; j++) { const x = rx + Math.cos(an) * (q - j), y = ry + Math.sin(an) * (q - j); if (y < Y0 && y >= 0) { blend(x, y, j < 3 ? [255, 255, 255] : big ? [150, 255, 214] : [176, 206, 255], v * (1 - j / n)); if (big && j < 14) blend(x, y + 1, [200, 255, 230], v * .6 * (1 - j / 14)); } } }
+  } },
+  storm: { label: 'Distant lightning', at: 22, ok: h => h > 18.8 || h < 4.6, len: 26, draw(layer, e, l, t, s) {
+    if (layer === 'front') return; const fade = smooth(0, 3, e) * (1 - smooth(23, 26, e)), cx = W * (.38 + s.a * .1);
+    if (layer === 'sky') for (let y = Math.round(Y0 * .62); y < Y0; y++) for (let x = Math.round(cx - 64); x < cx + 64; x++) { const q = 1 - Math.hypot((x - cx) / 64, (y - Y0 * .86) / (Y0 * .24)) + (noise(x / 9, y / 5) - .5) * .55; if (q > 0) blend(x, y, [14, 22, 50], Math.floor(clamp(q * 2.4) * 4 + dith(x, y)) / 4 * .85 * fade); }
+    for (let i = 0; i < 8; i++) { const a = e - 2.6 - i * 2.6 - hash(i, 221 + (s.a * 99 | 0)) * 1.1; if (a < 0 || a > .75) continue;
+      const v = Math.exp(-a * 5) * fade, bx = cx + (hash(i, 222) - .5) * 70, by = Y0 * .84;
+      if (layer === 'sky') { halo(bx, by, 48, [150, 160, 255], .75 * v, .5, Y0 - 1); if (a < .32 && i % 2 === 0) { let x = bx; for (let y = Math.round(by); y < Y0; y++) { x += (hash(y, i + 9) - .5) * 3.4; set(x, y, pack([235, 238, 255])); add(x + 1, y, [150, 160, 255], .6); add(x - 1, y, [150, 160, 255], .6); } } }
+      else for (let j = 0; j < 26; j++) for (let q = -34; q < 34; q++) if (Math.sin(q * .3 + j * 2.4) > .35 && wet(bx + q, Y0 + j)) add(bx + q, Y0 + j, [120, 130, 220], .45 * v * (1 - j / 26) * (1 - Math.abs(q) / 34)); }
+  } },
+  shower: { label: 'Rain and a rainbow', at: 8.9, ok: h => h > 7 && h < 10, len: 62, draw(layer, e, l, t, s) {
+    const wetness = smooth(0, 7, e) * (1 - smooth(26, 36, e)), bow = smooth(27, 38, e) * (1 - smooth(52, 62, e));
+    if (layer === 'sky' && bow > 0) { const cx = W * .5, cy = Y0 + 22, R = Y0 * .98, C = [[255, 70, 70], [255, 160, 60], [255, 240, 100], [90, 220, 120], [80, 160, 255], [150, 100, 240]];
+      for (let y = 0; y < Y0; y++) for (let x = Math.max(0, cx - R | 0); x < Math.min(W, cx + R); x++) { const q = R - Math.hypot(x - cx, y - cy); if (q >= 0 && q < 9) blend(x, y, C[Math.min(5, q / 1.5 | 0)], bow * .42 * (dith(x, y) < .85 ? 1 : .5)); } }
+    if (layer === 'front' && wetness > .01) { const g = [92, 104, 122], a = .38 * wetness; for (let i = 0; i < buf.length; i++) { const p = buf[i], R = p & 255, G = p >> 8 & 255, B = p >> 16 & 255; buf[i] = (255 << 24 | B + (g[2] - B) * a << 16 | G + (g[1] - G) * a << 8 | R + (g[0] - R) * a) >>> 0; }
+      const n = W * .62 * wetness; for (let i = 0; i < n; i++) { const v = 150 + hash(i, 231) * 70, y = (hash(i, 232) * H + t * v) % (H + 12) - 8, x = (hash(i, 233) * (W + 60) - y * .22 + (Math.floor((hash(i, 232) * H + t * v) / (H + 12)) * 37) % W + W) % (W + 20); for (let j = 0; j < 6; j++) blend(x - j * .22, y + j, [206, 220, 236], .42); }
+      for (let i = 0; i < n * .5; i++) { const q = Math.floor(t * 5 + hash(i, 241) * 5), x = hash(i, q) * W | 0, y = Y0 + hash(q, i) * (H - Y0) | 0; if (wet(x, y)) { blend(x, y, [225, 235, 245], .6); blend(x + 1, y, [225, 235, 245], .35); blend(x - 1, y, [225, 235, 245], .35); } } }
+  } }
+};
+let ev = null, nextEvent = 60 + Math.random() * 180, lastEvent = '';
+function start(name, t) { ev = { name, t, s: { a: Math.random(), b: Math.random(), c: Math.random() } }; lastEvent = name; }
+function surprises(h, t) {
+  if (ev && t - ev.t > EVENTS[ev.name].len / (ev.rate || 1)) { ev = null; nextEvent = t + wait(GAP.event, [2, 6]); }
+  if (!ev && t > nextEvent) { const pick = Object.keys(EVENTS).filter(n => n !== lastEvent && EVENTS[n].ok(h)); if (pick.length) { start(pick[Math.random() * pick.length | 0], t); if (mode === 'play') ev.rate = Math.max(1, EVENTS[ev.name].len / 14); } }
+}
+const show = (layer, l, t) => { if (ev) EVENTS[ev.name].draw(layer, (t - ev.t) * (ev.rate || 1), l, t, ev.s); };
+
+/* ---------- one frame ---------- */
+let meteor = null, nextMeteor = 6;
+function draw(h, t) {
+  if (!L || Math.abs(h - cachedH) > 1 / 720 || cachedH < 0) { L = light(h); cachedH = h; }
+  const l = L, lut = l.lut; buf.set(sky); surprises(h, t);
+  let G = 0; if (ev && ev.name === 'glow') { const e = (t - ev.t) * (ev.rate || 1); G = smooth(0, 9, e) * (1 - smooth(82, 95, e)) * l.night; }
+
+  if (l.star > .02) {
+    const drift = h / 24 * P;
+    for (const s of stars) {
+      const y = Math.floor((s.y + drift) % P); if (y >= Y0 - 2 || l.moon && (s.x - l.moonX) ** 2 + (y - l.moonY) ** 2 < 100) continue;
+      const tw = .5 + .5 * Math.sin(t * s.s + s.p), a = l.star * [.32 + .3 * tw, .55 + .45 * tw, 1][s.m] * smooth(Y0, Y0 * .8, y); blend(s.x, y, s.c, a);
+      if (s.m === 2) { const b = a * (.2 + .5 * tw); blend(s.x + 1, y, s.c, b); blend(s.x - 1, y, s.c, b); blend(s.x, y + 1, s.c, b); blend(s.x, y - 1, s.c, b); if (tw > .8) for (const q of [-2, 2]) { blend(s.x + q, y, s.c, a * .25); blend(s.x, y + q, s.c, a * .25); } }
+    }
+    if (!meteor && t > nextMeteor && l.star > .7) { const dir = Math.random() < .5 ? -1 : 1; meteor = { t, x: W * (.3 + Math.random() * .5), y: Y0 * (.06 + Math.random() * .3), vx: dir * (75 + Math.random() * 50), vy: 28 + Math.random() * 26 }; }
+    if (meteor) {
+      const a = t - meteor.t;
+      if (a > .95) { meteor = null; nextMeteor = t + (mode === 'play' ? 1.5 + Math.random() * 3 : 60 + Math.random() * 180); }
+      else { const v = Math.sin(Math.PI * clamp(a / .95)), hx = meteor.x + meteor.vx * a, hy = meteor.y + meteor.vy * a, n = 26, q = Math.hypot(meteor.vx, meteor.vy); for (let i = n; i >= 0; i--) { const y = hy - meteor.vy / q * i; if (y < Y0) blend(hx - meteor.vx / q * i, y, i < 3 ? [255, 255, 255] : [170, 205, 255], v * (1 - i / n) ** 1.4); } }
+    }
+  } else meteor = null;
+
+  for (const c of clouds) { const x0 = Math.floor((c.x + t * c.v) % (W + 100)) - 90; for (let y = 0; y < c.hh; y++) if (c.y + y < Y0) for (let x = 0; x < c.w; x++) { const s = c.a[y * c.w + x]; if (s) blend(x0 + x, c.y + y, l.cloud[s - 1], l.cloudA); } }
+  if (h > 6.6 && h < 18.2) for (let i = 0; i < 5; i++) {                           // gulls
+    const x = Math.floor((t * (5 + i * .4) + i * 13) % (W + 190)) - 20, y = Math.floor(Y0 * .4 + i % 2 * 7 + i * 2 + Math.sin(t * .6 + i) * 4), f = Math.sin(t * 5 + i * 2) > 0 ? 1 : -1, c = pack(mix3(l.sky[1], [44, 46, 74], .72));
+    set(x, y, c); set(x - 1, y - (f > 0 ? 1 : 0), c); set(x + 1, y - (f > 0 ? 1 : 0), c); set(x - 2, y - f, c); set(x + 2, y - f, c);
+  }
+  show('sky', l, t);
+
+  // headland, tiny palms, and the lighthouse with its turning beam
+  const lx0 = tower.x, ly0 = tower.y - tower.h + 2, turn = t * .52, cb = Math.cos(turn), sb = Math.sin(turn), n = l.night;
+  if (n > .1) { const dir = cb > 0 ? 1 : -1, len = Math.abs(cb) * W * .8; for (let d = 3; d < len; d++) { const w = 1 + d * .055, a = .42 * n * (1 - d / len) * (.4 + .6 * Math.abs(cb)); for (let q = -Math.ceil(w); q <= w; q++) { const x = lx0 + d * dir, y = ly0 - d * .035 + q, v = Math.floor(a * (1 - Math.abs(q) / (w + 1)) * 9 + dith(x & 3, y & 3)) / 9; if (v > 0 && y < Y0) add(x, y, [255, 236, 180], v); } } }
+  for (let x = 0; x < W; x++) { const q = Math.round(isle[x]); for (let j = 0; j < q; j++) set(x, Y0 - 1 - j, lut[j < 1 ? 24 : j < q * .3 ? 21 : noise(x / 3, j / 2) > .52 ? 20 : 19]); }
+  for (let i = 0; i < 9; i++) { const x = Math.round(W * (.8 + i * .024 + hash(i, 44) * .012)); if (x >= W || Math.abs(x - lx0) < 5) continue; const y = Y0 - Math.round(isle[x]), hh = 4 + Math.round(hash(i, 45) * 3); for (let j = 0; j < hh; j++) set(x, y - j, lut[21]); for (const [a, b] of [[0,1],[-1,1],[1,1],[-2,0],[2,0]]) set(x + a, y - hh + 1 - b, lut[b ? 20 : 21]); }
+  for (let j = 0; j < tower.h; j++) { const w = j > tower.h - 5 ? 1 : j < 6 ? 2 : 1.5; for (let i = -Math.round(w); i <= w; i++) set(lx0 + i, tower.y - j, lut[j > tower.h - 3 ? 27 : j === tower.h - 5 ? 22 : (j / 4 | 0) & 1 ? 27 : i > 0 ? 28 : 26]); } set(lx0, tower.y - tower.h, lut[27]);
+  if (n > .05) { const face = Math.pow(Math.max(0, sb), 6); halo(lx0, ly0, 8 + face * 16, [255, 226, 160], (.55 + face * .5) * n, 1, Y0 - 1); set(lx0, ly0, pack([255, 250, 220])); set(lx0 - 1, ly0, pack([255, 220, 140])); set(lx0 + 1, ly0, pack([255, 220, 140])); }
+
+  // sea and sand
+  const up = l.sun ? clamp((l.sunY + 26) / 26) * (1 - smooth(18.2, 18.85, h)) : 0, lx = up ? l.sunX : l.moonX, lit = up || l.moon * clamp((l.moonY + 20) / 30), lc = up ? mix3(l.coreC, l.sunC, .25) : [216, 226, 248];
+  const N = l.water.length - 1, day = smooth(6.5, 9, h) * (1 - smooth(16.5, 17.8, h)), hiC = l.sky[3], wide = up ? 1 + l.dusk * .7 : .8, foam = mix3(l.foamC, [96, 236, 255], G), foamP = pack(foam), GC = [30, 190, 255];
+  const face = n * Math.pow(Math.max(0, sb), 6);
+  for (let y = Y0; y < H; y++) {
+    const dz = y - Y0, row = y * W, len = 1 + dz * .1, s1 = .32 / len, s2 = .18 / len, hw = (5 + dz * .55) * wide;
+    for (let x = 0; x < W; x++) {
+      const rk = rock[row + x]; if (rk) { buf[row + x] = lut[rk]; continue; }
+      const b = base[x], sh = b + 2.8 * Math.sin(t * .55 + x * .017) + 1.1 * Math.sin(t * .31 + x * .06), d = sh - y;
+      if (d <= 0) {
+        if (d > -1.6) buf[row + x] = foamP;
+        else if (y < b + 5 + Math.sin(x * .09)) { let c = l.wetC; if (lit > .05 && Math.abs(x - lx) < hw * .8) c = mix3(c, lc, .45 * lit * (1 - Math.abs(x - lx) / (hw * .8))); if (G > 0 && hash(x, y + (t * 1.5 | 0)) > .93) c = mix3(c, GC, G); buf[row + x] = pack(c); }
+        else buf[row + x] = lut[land[row + x]];
+        continue;
+      }
+      const v = clamp(dz / (b - Y0)), bay = dith(x, y), wc = l.water[Math.min(N, Math.floor(v * N + bay))]; let r = wc[0], g = wc[1], bl = wc[2];
+      const rf = reef[row + x] * (1 - l.low * .7) * smooth(.12, .4, v) * smooth(3, 12, d); if (rf > .1) { const q = Math.floor(rf * 3 + bay) / 3 * .34; r *= 1 - q; g *= 1 - q * .8; bl *= 1 - q * .55; }
+      const w = Math.sin(x * s1 + y * 2.1 + t * .9) + Math.sin(x * s2 - t * .6 + y * 3.7);
+      if (w > 1.2) { r += (hiC[0] - r) * .36; g += (hiC[1] - g) * .36; bl += (hiC[2] - bl) * .36; } else if (w < -1.4) { r *= .86; g *= .88; bl *= .92; }
+      if (d < 10) { const q = Math.floor((1 - d / 10) * 4 + bay) / 4 * .5; r += (l.sandC[0] - r) * q; g += (l.sandC[1] - g) * q; bl += (l.sandC[2] - bl) * q; }
+      if (lit > .02) { const q = Math.abs(x - lx + Math.sin(y * 1.3 + t) * 1.5) / hw; if (q < 1.7) { const e = Math.sin(x * s1 * 1.6 + y * 2.6 + t * 1.6) + Math.sin(x * s2 - t * 1.1 + y * 4.1) * .8 - q * 1.9 + .8 * lit; if (e > 0) { const a = (q < .7 ? .95 : .5) * lit; r += (lc[0] - r) * a; g += (lc[1] - g) * a; bl += (lc[2] - bl) * a; } } }
+      if (day > .1 && w > 1.72 && hash(x, y + (t * 2 | 0) * 31) < .13 * day) { r = 255; g = 255; bl = 246; }
+      if (G > 0) { let q = Math.max(0, w - .7) * .5 * v + (d < 12 ? (1 - d / 12) * .75 : 0); if (hash(x, y * 7 + (t * 2.5 | 0)) > .985) q += .9; q = Math.floor(q * 5 + bay) / 5 * G; r += GC[0] * q; g += GC[1] * q * .85; bl += GC[2] * q; }
+      if (face > .03 && Math.abs(x - lx0) < 3 + dz * .22 && w > .2) { const a = face * .6 * (1 - dz / 60); if (a > 0) { r += 255 * a; g += 226 * a; bl += 160 * a; } }
+      buf[row + x] = (255 << 24 | Math.min(255, bl) << 16 | Math.min(255, g) << 8 | Math.min(255, r)) >>> 0;
+    }
+  }
+  // sets of rolling waves: a dark back, a clear green face, a curling crest
+  const faceC = mix3(l.near, l.foamC, .3), backC = l.near.map(v => v * .66);
+  for (let i = 0; i < 4; i++) { const p = (t * .038 + i / 4) % 1, id = Math.floor(t * .038 + i / 4); if (p < .05) continue;
+    for (let x = 0; x < W; x++) {
+      const b = base[x], y = Math.round(Y0 + (b - Y0) * (.34 + .66 * p) + Math.sin(x * .045 + i * 2 + id) * 1.8), k = noise(x / 19 + i * 37, id * 7 + p * 2.2), hh = (1 + p * 3.4) * smooth(.78, .4, k) * (p > .9 ? 1 - (p - .9) * 6 : 1); if (y > b - 1 || hh < .5 || rock[y * W + x]) continue;
+      for (let j = 0; j < hh; j++) blend(x, y - j, faceC, .75); blend(x, y - hh - 1, backC, .4); blend(x, y + 1, backC, .3);
+      if (k < .28 + p * .42) { const c = Math.round(hh); set(x, y - c, foamP); if (p > .3) set(x, y - c + 1, foamP); if (p > .62) { for (let j = 1; j < c; j++) blend(x, y - j, foam, .55 + .4 * dith(x, y - j)); set(x, y, foamP); if (hash(x, id + (t * 3 | 0)) > .45) set(x, y + 1, foamP); } if (G > 0) halo1(x, y - c, G); }
+    } }
+  for (let i = 0; i < 46; i++) { const x = Math.round(W * (.8 + hash(i, 101) * .2)), a = Math.sin(t * .55 + x * .017); for (let y = Y0 + 12; y < H - 1 && x < W; y++) if (!rock[y * W + x] && rock[(y + 1) * W + x] && y < base[x] + 4) { blend(x, y, foam, .35 + .4 * Math.max(0, a)); if (a > .75 && hash(i, t * 6 | 0) > .5) blend(x, y - 2 - hash(i, t * 9 | 0) * 5, foam, .8); break; } }
+
+  show('water', l, t); show('sand', l, t);
+  for (const p of palms) coconut(Math.round(p.x), Math.round(p.y), Math.round(p.cx), Math.round(p.top), t, lut);
+  campfire(h, t, l);
+  for (const s of shrubs) shrub(s, t, lut);
+  show('front', l, t);
+  ctx.putImageData(img, 0, 0);
+}
+function halo1(x, y, G) { for (let j = -2; j < 3; j++) add(x, y + j, [20, 150, 230], .22 * G * (1 - Math.abs(j) / 3)); }
+
+/* a driftwood fire: lit at dusk, burns down to embers after midnight */
+function campfire(h, t, l) {
+  const { x, y } = fire, hh = h < 12 ? h + 24 : h, on = smooth(18, 18.6, hh) * (1 - smooth(25.4, 26.6, hh)), ember = smooth(18, 18.6, hh) * (1 - smooth(28.5, 30, hh));
+  for (let i = -5; i <= 5; i++) { set(x + i, y - Math.round((i + 5) * .35), l.lut[39]); set(x + i, y - Math.round((5 - i) * .35), l.lut[i & 1 ? 39 : 42]); }
+  if (ember < .02) return;
+  const fl = .86 + .08 * Math.sin(t * 9.1) + .06 * Math.sin(t * 14.3 + 1);
+  halo(x, y - 3, 20 + 34 * on, [255, 118, 40], (.16 + .36 * on) * fl * ember, .62); halo(x, y - 4, 8 + 9 * on, [255, 170, 70], (.2 + .4 * on) * fl * ember, .9);
+  for (let i = -3; i <= 3; i++) if (hash(i + 9, t * 2 | 0) > .35) set(x + i, y - 1, pack([255, 96 + 60 * hash(i, 3), 40]));
+  if (on > .05) for (let i = -4; i <= 4; i++) { const top = (5 - Math.abs(i)) * 2.5 * on * (.55 + noise(i * .8 + 20, t * 5.5) * .85); for (let j = 0; j < top; j++) { const u = j / top; set(x + i + Math.sin(t * 6 + j * .7) * u * 1.3, y - 1 - j, pack(u < .35 && Math.abs(i) < 3 ? [255, 246, 176] : u < .68 ? [255, 184, 62] : [248, 96, 34])); } }
+  if (on > .3) for (let i = 0; i < 9; i++) { const a = (t * (.35 + hash(i, 111) * .3) + hash(i, 112)) % 1; add(x + Math.sin(a * 7 + i * 2) * 3 + a * 7, y - 9 - a * 34, [255, 140, 50], (1 - a) * on); }
+}
+
+/* ---------- clock and controls ---------- */
+const $ = id => document.getElementById(id);
+let mode = 'live', at = 0, anim = 0, last = performance.now(), timer = 0, dayLen = 60;
+const nowH = () => { const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600; };
+function phaseName(h) { const s = solar(h); return s < 4.6 ? 'Night' : s < 5.8 ? 'First light' : s < 7 ? 'Sunrise' : s < 11 ? 'Morning' : s < 14 ? 'Midday' : s < 16.8 ? 'Afternoon' : s < 17.7 ? 'Golden hour' : s < 18.3 ? 'Sunset' : s < 19.6 ? 'Dusk' : 'Night'; }
+function ui() {
+  if ($('bar').hidden) return;
+  const m = Math.floor(at * 60) % 1440, txt = String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  if ($('hh').textContent !== txt) { $('hh').textContent = txt; $('phase').textContent = phaseName(at); $('seek').value = m; $('seek').setAttribute('aria-valuetext', txt + ', ' + phaseName(at)); }
+  $('play').textContent = mode === 'play' ? 'Pause' : 'Play'; $('live').setAttribute('aria-pressed', mode === 'live');
+}
+let sunKey = '';
+const hm = v => { const m = Math.round(v * 60) % 1440; return String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+function updateSun() {                                          // reruns when the date or place changes
+  const d = new Date(), key = d.toDateString() + d.getTimezoneOffset() + CFG.lat + ',' + CFG.lon;
+  if (key === sunKey) return; sunKey = key;
+  const p = place(), s = sunTimes(d, p.lat, p.lon); CFG.sunrise = s.sunrise; CFG.sunset = s.sunset;
+  const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  $('sunText').textContent = s.polar ? `${day}: the sun ${s.polar === 'day' ? 'never sets' : 'never rises'} today, ${p.name}` : `${day}: sunrise ${hm(s.sunrise)}, sunset ${hm(s.sunset)}, ${p.name}`;
+  cachedH = -1; $('hh').textContent = ''; paintTrack();
+}
+function setPlace(lat, lon) {
+  CFG.lat = lat; CFG.lon = lon;
+  try { lat === null ? localStorage.removeItem('beach-loc') : localStorage.setItem('beach-loc', lat + ',' + lon); } catch (e) {}
+  tick();
+}
+$('where').onclick = () => { const f = $('loc'); f.hidden = !f.hidden; $('where').setAttribute('aria-expanded', !f.hidden); if (!f.hidden) $('lat').focus(); };
+$('loc').onsubmit = e => { e.preventDefault(); setPlace(+$('lat').value, +$('lon').value); $('where').click(); };
+$('auto').onclick = () => { setPlace(null, null); $('where').click(); };
+try { const v = (localStorage.getItem('beach-loc') || '').split(',').map(Number); if (v.length === 2 && v.every(Number.isFinite)) { [CFG.lat, CFG.lon] = v; $('lat').value = v[0]; $('lon').value = v[1]; } } catch (e) {}
+
+function tick() {
+  clearTimeout(timer); updateSun();
+  const n = performance.now(), dt = Math.min(.25, (n - last) / 1000); last = n; anim += dt;
+  if (mode === 'live') at = nowH(); else if (mode === 'play') at = (at + dt * 24 / dayLen) % 24;
+  draw(solar(at), anim); ui();
+  if (!document.hidden) timer = setTimeout(tick, 1000 / (mode === 'play' ? CFG.fpsPlay : CFG.fpsLive));
+}
+function setMode(m) { mode = m; if (m === 'play') { nextMeteor = Math.min(nextMeteor, anim + 1); nextEvent = Math.min(nextEvent, anim + 2); if (ev) ev = null; } last = performance.now(); tick(); }
+$('play').onclick = () => setMode(mode === 'play' ? 'hold' : 'play');
+$('live').onclick = () => { setMode('live'); settle(); };
+$('len').onchange = e => { dayLen = +e.target.value; };
+$('seek').oninput = e => { at = e.target.value / 60; if (mode === 'live') mode = 'hold'; settle(); tick(); };
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') $('bar').hidden = !$('bar').hidden;
+  else if (e.key === ' ' && (e.target === document.body || e.target === $('seek'))) { e.preventDefault(); $('play').click(); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); tick(); } else clearTimeout(timer); });
+let rs; addEventListener('resize', () => { clearTimeout(rs); rs = setTimeout(() => { build(); L = null; tick(); }, 120); });
+$('show').insertAdjacentHTML('beforeend', Object.keys(EVENTS).map(n => `<option value="${n}">${EVENTS[n].label}</option>`).join(''));
+const settle = () => { if (ev && !EVENTS[ev.name].ok(solar(at))) { ev = null; nextEvent = anim + wait(GAP.event, [2, 6]); } };
+function toSolar(target) { let best = 0, d = 99; for (let m = 0; m < 1440; m += 2) { const q = Math.abs(solar(m / 60) - target); if (q < d) { d = q; best = m / 60; } } return best; }
+$('show').onchange = e => {                                      // jump to a fitting hour if needed, then play it at real speed
+  const n = e.target.value; e.target.value = ''; if (!n) return;
+  if (!EVENTS[n].ok(solar(at))) { at = toSolar(EVENTS[n].at); mode = 'hold'; } else if (mode === 'play') mode = 'hold';
+  start(n, anim); tick();
+};
+function paintTrack() {                                         // the track is the day's own horizon
+  const s = []; for (let i = 0; i <= 48; i++) { const k = keys(solar(i / 2 % 24)); s.push(`rgb(${mix3(k[3], k[4], .4).map(Math.round)}) ${(i / 48 * 100).toFixed(1)}%`); }
+  $('seek').style.setProperty('--day', `linear-gradient(90deg,${s})`);
+}
+
+/* ---------- Lively Wallpaper settings (LivelyProperties.json) ---------- */
+const lively = { on: false, lat: 0, lon: 0 };
+function livelyPropertyListener(name, val) {
+  if (name === 'showBar') { const on = val === true || val === 'true'; $('bar').hidden = !on; $('bar').style.bottom = '68px'; if (!on) setMode('live'); }
+  if (name === 'manual') lively.on = val === true || val === 'true';
+  if (name === 'latitude') lively.lat = +val;
+  if (name === 'longitude') lively.lon = +val;
+  if (name !== 'showBar') { CFG.lat = lively.on ? lively.lat : null; CFG.lon = lively.on ? lively.lon : null; tick(); }
+}
+
+build(); tick();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "AppVersion": "2.0.0.0",
+  "Title": "Cabin Study",
+  "Thumbnail": "thumbnail.jpg",
+  "Preview": null,
+  "Desc": "A pixel art cabin where a girl studies and codes beside her mischievous cat, with a forest and changing weather outside. Follows your local time. No internet needed.",
+  "Author": "sanguinsamanta",
+  "License": "CC BY-NC 4.0",
+  "Contact": "https://github.com/sanguinsamanta/living-pixels",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": "",
+  "IsAbsolutePath": false
+}
