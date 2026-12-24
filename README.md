@@ -16,7 +16,7 @@ They're free, need no account, and run without internet.
 
 Palms, coral shallows and rolling waves. A lighthouse and a campfire take over after dark. Look out for a leaping whale, a glowing tide and turtle hatchlings.
 
-**[Download Pixel Beach](../../raw/main/downloads/Pixel-Beach-Lively.zip)**
+**[Try it live](https://sanguinsamanta.github.io/living-pixels/wallpapers/pixel-beach/)** · **[Download Pixel Beach](../../raw/main/downloads/Pixel-Beach-Lively.zip)**
 
 ### Bengal River
 
@@ -24,7 +24,7 @@ Palms, coral shallows and rolling waves. A lighthouse and a campfire take over a
 
 A wide river with one tiny village on the horizon. A lone sailboat drifts through now and then, with a lantern lit at night. Look out for river dolphins, sky lanterns and an old paddle steamer.
 
-**[Download Bengal River](../../raw/main/downloads/Bengal-River-Lively.zip)**
+**[Try it live](https://sanguinsamanta.github.io/living-pixels/wallpapers/bengal-river/)** · **[Download Bengal River](../../raw/main/downloads/Bengal-River-Lively.zip)**
 
 ### Mountain Lake
 
@@ -32,7 +32,7 @@ A wide river with one tiny village on the horizon. A lone sailboat drifts throug
 
 Snowy peaks mirrored in a lake, with changing weather. Look out for an aurora, a curious fox and a hot-air balloon.
 
-**[Download Mountain Lake](../../raw/main/downloads/Mountain-Lake-Lively.zip)**
+**[Try it live](https://sanguinsamanta.github.io/living-pixels/wallpapers/mountain-lake/)** · **[Download Mountain Lake](../../raw/main/downloads/Mountain-Lake-Lively.zip)**
 
 ### Cabin Study
 
@@ -40,7 +40,7 @@ Snowy peaks mirrored in a lake, with changing weather. Look out for an aurora, a
 
 She studies, codes, sips tea and takes breaks. Her cat walks on the keyboard, pushes things off the desk and steals her chair. There's a forest and changing weather outside the window.
 
-**[Download Cabin Study](../../raw/main/downloads/Cabin-Study-Lively.zip)**
+**[Try it live](https://sanguinsamanta.github.io/living-pixels/wallpapers/cabin-study/)** · **[Download Cabin Study](../../raw/main/downloads/Cabin-Study-Lively.zip)**
 
 ### Metro Town
 
@@ -48,7 +48,7 @@ She studies, codes, sips tea and takes breaks. Her cat walks on the keyboard, pu
 
 A small Japanese neighbourhood under a raised railway. A train stops every five minutes by your clock, and people get off and on. Look out for fireworks, a fox lantern parade and something very large behind the buildings.
 
-**[Download Metro Town](../../raw/main/downloads/Metro-Town-Lively.zip)**
+**[Try it live](https://sanguinsamanta.github.io/living-pixels/wallpapers/metro-town/)** · **[Download Metro Town](../../raw/main/downloads/Metro-Town-Lively.zip)**
 
 *Each preview squeezes a whole day into nine seconds. On your desktop, everything moves at real speed.*
 
